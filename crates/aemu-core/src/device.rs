@@ -67,8 +67,6 @@ impl UiNode {
         }
         out
     }
-
-
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]

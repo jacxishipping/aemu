@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AEMU dashboard</title>
+<style>
+  :root { color-scheme: dark; --bg:#0f1115; --panel:#171a21; --line:#2a2f3a; --fg:#e6e8ee; --muted:#8b93a7; --accent:#5ad1a0; --warn:#f0b35a; --err:#f16a6a; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background:var(--bg); color:var(--fg); }
+  header { padding:18px 24px; border-bottom:1px solid var(--line); display:flex; gap:16px; align-items:baseline; }
+  header h1 { margin:0; font-size:18px; letter-spacing:.06em; text-transform:uppercase; }
+  header span { color:var(--muted); }
+  main { padding:24px; display:grid; gap:20px; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:8px; padding:16px; }
+  h2 { margin:0 0 10px; font-size:13px; letter-spacing:.08em; text-transform:uppercase; color:var(--muted); font-weight:600; }
+  .badge { display:inline-block; padding:1px 8px; border-radius:999px; font-size:12px; border:1px solid var(--line); }
+  .ok { color:var(--accent); border-color:rgba(90,209,160,.4); }
+  .bad { color:var(--err); border-color:rgba(241,106,106,.4); }
+  .warn { color:var(--warn); border-color:rgba(240,179,90,.4); }
+  table { width:100%; border-collapse:collapse; }
+  th, td { text-align:left; padding:6px 8px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  th { color:var(--muted); font-weight:500; }
+  .empty { color:var(--muted); padding:12px 0; }
+  .kv { display:grid; grid-template-columns: max-content 1fr; gap:4px 12px; }
+  .kv dt { color:var(--muted); } .kv dd { margin:0; }
+  #error { color:var(--err); }
+  footer { padding:0 24px 24px; color:var(--muted); font-size:12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>AEMU</h1>
+  <span id="version">loading…</span>
+  <span id="error"></span>
+</header>
+<main>
+  <section>
+    <h2>Host</h2>
+    <dl class="kv" id="host"></dl>
+  </section>
+  <section>
+    <h2>Backends</h2>
+    <table>
+      <thead><tr><th>Backend</th><th>Status</th><th>Soft GPU</th><th>ADB</th><th>Android UI</th><th>Notes</th></tr></thead>
+      <tbody id="backends"></tbody>
+    </table>
+  </section>
+  <section style="grid-column: 1 / -1;">
+    <h2>Instances</h2>
+    <table>
+      <thead><tr><th>ID</th><th>Backend</th><th>State</th><th>Booted</th><th>Boot ms</th><th>Console</th><th>ADB</th><th>PID</th><th>Snapshots</th><th>Error</th></tr></thead>
+      <tbody id="instances"></tbody>
+    </table>
+  </section>
+</main>
+<footer id="updated">—</footer>
+<script>
+async function tick() {
+  try {
+    const res = await fetch('/api/state', { cache: 'no-store' });
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+    const h = data.health;
+    document.getElementById('version').textContent = 'v' + h.version + ' · ' + h.data_dir;
+    document.getElementById('host').innerHTML = [
+      ['kvm', badge(h.kvm_available)],
+      ['adb', badge(h.adb_available)],
+      ['sdk emulator', badge(h.sdk_emulator_available)],
+      ['software rendering', badge(h.software_rendering)],
+      ['instances', String(h.instances)],
+    ].map(([k,v]) => `<dt>${k}</dt><dd>${v}</dd>`).join('');
+    document.getElementById('backends').innerHTML = (data.capabilities || []).map(b => `
+      <tr><td>${b.backend}</td><td>${badge(b.available)}</td><td>${yn(b.software_gpu)}</td><td>${yn(b.adb_shell)}</td><td>${yn(b.full_android_ui)}</td><td>${escapeHtml(b.notes || '')}</td></tr>`).join('');
+    const rows = data.instances || [];
+    document.getElementById('instances').innerHTML = rows.length ? rows.map(i => `
+      <tr>
+        <td>${escapeHtml(i.id)}</td><td>${i.backend}</td><td>${stateBadge(i.state)}</td><td>${yn(i.booted)}</td>
+        <td>${i.boot_ms ?? '—'}</td><td>${i.console_port ?? '—'}</td><td>${i.adb_port ?? '—'}</td>
+        <td>${i.pid ?? '—'}</td><td>${i.snapshot_count}</td><td>${escapeHtml(i.last_error || '')}</td>
+      </tr>`).join('') : '<tr><td colspan="10" class="empty">No instances yet. Create one with the create_instance MCP tool or `aemu up`.</td></tr>';
+    document.getElementById('updated').textContent = 'updated ' + new Date().toLocaleTimeString();
+    document.getElementById('error').textContent = '';
+  } catch (err) {
+    document.getElementById('error').textContent = 'dashboard refresh failed: ' + err.message;
+  }
+}
+function yn(v) { return v ? '<span class="badge ok">yes</span>' : '<span class="badge bad">no</span>'; }
+function badge(v) { return v ? '<span class="badge ok">available</span>' : '<span class="badge bad">missing</span>'; }
+function stateBadge(s) {
+  const cls = s === 'running' ? 'ok' : (s === 'failed' ? 'bad' : (s === 'starting' || s === 'created' ? 'warn' : ''));
+  return `<span class="badge ${cls}">${s}</span>`;
+}
+function escapeHtml(v) { return String(v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+tick();
+setInterval(tick, 1500);
+</script>
+</body>
+</html>

@@ -50,8 +50,7 @@ pub trait AgentControl: Send + Sync {
         package: &str,
         keep_data: bool,
     ) -> Result<()>;
-    async fn list_packages(&self, id: &InstanceId, third_party_only: bool)
-    -> Result<Vec<AppInfo>>;
+    async fn list_packages(&self, id: &InstanceId, third_party_only: bool) -> Result<Vec<AppInfo>>;
     async fn launch_app(
         &self,
         id: &InstanceId,
@@ -63,11 +62,7 @@ pub trait AgentControl: Send + Sync {
 
     // ---- Observation -----------------------------------------------------
     async fn ui_hierarchy(&self, id: &InstanceId, compressed: bool) -> Result<UiHierarchy>;
-    async fn screenshot(
-        &self,
-        id: &InstanceId,
-        request: ScreenshotRequest,
-    ) -> Result<Screenshot>;
+    async fn screenshot(&self, id: &InstanceId, request: ScreenshotRequest) -> Result<Screenshot>;
     async fn read_logs(&self, id: &InstanceId, query: LogQuery) -> Result<LogResult>;
     async fn clear_logs(&self, id: &InstanceId) -> Result<()>;
     async fn observe_failures(

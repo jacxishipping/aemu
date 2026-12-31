@@ -2,10 +2,19 @@
 name = "aemu-compat"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+description = "Android SDK emulator (AVD) compatibility backend for AEMU: AVD config generation, port allocation, software-GPU enforcement and process lifecycle"
 
 [dependencies]
 aemu-core.workspace = true
+aemu-android.workspace = true
+chrono.workspace = true
+libc = "0.2"
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

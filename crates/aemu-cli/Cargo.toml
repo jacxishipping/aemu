@@ -2,6 +2,29 @@
 name = "aemu-cli"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+description = "AEMU command-line interface: MCP stdio/HTTP server, diagnostics, instance management and dashboard"
+
+[[bin]]
+name = "aemu"
+path = "src/main.rs"
 
 [dependencies]
+aemu-core.workspace = true
+aemu-android.workspace = true
+aemu-compat.workspace = true
+aemu-graphics.workspace = true
+aemu-input.workspace = true
+aemu-mcp.workspace = true
+aemu-runtime.workspace = true
+aemu-storage.workspace = true
+aemu-vmm.workspace = true
+chrono.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -3,9 +3,16 @@ name = "aemu-graphics"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Pure-Rust CPU framebuffer, software rasterizer, and image encoding for AEMU"
 
 [dependencies]
 aemu-core.workspace = true
-serde.workspace = true
-serde_json.workspace = true
+jpeg-encoder = "0.6"
+png = "0.18"
+rayon = "1.12"
 thiserror.workspace = true
+
+[dev-dependencies]
+jpeg-decoder = { version = "0.3", default-features = false }

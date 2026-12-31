@@ -2,10 +2,19 @@
 name = "aemu-android"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
+description = "ADB and emulator-console device control, UI/log parsing, and gesture command building for AEMU"
 
 [dependencies]
 aemu-core.workspace = true
+chrono.workspace = true
+hex.workspace = true
+regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

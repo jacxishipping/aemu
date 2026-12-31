@@ -1,1 +1,16 @@
-// placeholder — implemented by an assigned agent
+//! Virtio primitives for the AEMU native VMM: split virtqueue parsing,
+//! the modern MMIO transport register block, and block/console device state.
+//!
+//! These types are deliberately host-testable without KVM: the VM integration
+//! adapts its guest RAM to [`queue::GuestMem`] and drives the transport on
+//! MMIO exits. Device models do not perform I/O on their own threads.
+
+pub mod block;
+pub mod console;
+pub mod mmio;
+pub mod queue;
+
+pub use block::{BlockDevice, DiskBackend, FileDisk, MemoryDisk};
+pub use console::ConsoleDevice;
+pub use mmio::{MmioEvent, VirtioDevice, VirtioMmio};
+pub use queue::{Descriptor, DescriptorChain, GuestMem, SharedMem, VirtQueue};

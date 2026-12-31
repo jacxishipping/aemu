@@ -1,0 +1,169 @@
+{
+  "instance": "aemu-demo",
+  "steps": [
+    {
+      "step": "initialize",
+      "t": 1798742350.153,
+      "server": {
+        "name": "aemu",
+        "version": "0.1.0"
+      },
+      "protocol": "2025-06-18"
+    },
+    {
+      "step": "tools_list",
+      "t": 1798742350.164,
+      "count": 40
+    },
+    {
+      "step": "get_instance",
+      "t": 1798742350.167,
+      "state": "running",
+      "booted": true,
+      "pid": 160363
+    },
+    {
+      "step": "install_apk",
+      "t": 1798742353.475,
+      "duration_ms": 1356,
+      "message": "Performing Streamed Install",
+      "package": null,
+      "success": true,
+      "version_code": null
+    },
+    {
+      "step": "launch_app",
+      "t": 1798742356.858,
+      "activity": ".MainActivity",
+      "package": "com.example.aemuhello",
+      "resumed": true,
+      "waited_for_activity": true
+    },
+    {
+      "step": "wait_button",
+      "t": 1798742360.092,
+      "satisfied": true,
+      "waited_ms": 3228
+    },
+    {
+      "step": "ui_hierarchy",
+      "t": 1798742362.668,
+      "nodes": 1,
+      "button_bounds": {
+        "bottom": 617,
+        "left": 0,
+        "right": 1080,
+        "top": 491
+      }
+    },
+    {
+      "step": "screenshot_launched",
+      "t": 1798742363.651,
+      "width": 324,
+      "height": 720,
+      "bytes": 14885
+    },
+    {
+      "step": "tap_button",
+      "t": 1798742366.346,
+      "x": 540.0,
+      "y": 554.0,
+      "tap_rpc_ms": 206.8,
+      "satisfied": true,
+      "waited_ms": 2479
+    },
+    {
+      "step": "type_text",
+      "t": 1798742374.131,
+      "found": true
+    },
+    {
+      "step": "screenshot_interacted",
+      "t": 1798742375.073,
+      "width": 324,
+      "height": 720,
+      "bytes": 34991
+    },
+    {
+      "step": "shell_boot_prop",
+      "t": 1798742375.125,
+      "exit_code": 0,
+      "stdout": "1"
+    },
+    {
+      "step": "read_logs",
+      "t": 1798742375.218,
+      "entries": 0
+    },
+    {
+      "step": "observe_failures",
+      "t": 1798742375.496,
+      "count": 14,
+      "failures": [
+        {
+          "details": "12-31 18:39:08.011  1826  5224 E PhenotypeFlagCommitter: java.util.concurrent.TimeoutException: Timed out waiting for Task",
+          "kind": "error",
+          "message": "12-31 18:39:08.011  1826  5224 E PhenotypeFlagCommitter: java.util.concurrent.TimeoutException: Timed out waiting for Task",
+          "package": "java.util.concurrent.TimeoutException",
+          "timestamp": "12-31 18:39:08.011"
+        },
+        {
+          "details": "12-31 18:39:08.220  1435  1466 E SystemServiceRegistry: android.os.ServiceManager$ServiceNotFoundException: No service published for: ethernet",
+          "kind": "error",
+          "message": "12-31 18:39:08.220  1435  1466 E SystemServiceRegistry: android.os.ServiceManager$ServiceNotFoundException: No service published for: ethernet",
+          "package": "android.os.ServiceManager",
+          "timestamp": "12-31 18:39:08.220"
+        }
+      ]
+    },
+    {
+      "step": "snapshot_create",
+      "t": 1798742386.446,
+      "name": "demo-ready-2",
+      "size_bytes": 1181,
+      "bootable": true
+    },
+    {
+      "step": "snapshot_list",
+      "t": 1798742386.45,
+      "names": [
+        "demo-ready",
+        "demo-ready-2"
+      ]
+    },
+    {
+      "step": "stop_instance",
+      "t": 1798742388.482,
+      "state": "stopped",
+      "stop_ms": 2031
+    },
+    {
+      "step": "fresh_process_sees_stopped",
+      "t": 1798742388.508,
+      "instances": 1
+    },
+    {
+      "step": "snapshot_restore",
+      "t": 1798742393.556,
+      "state": "running",
+      "quick_boot_used": true,
+      "restore_ms": 5047,
+      "boot_ms": 5043
+    },
+    {
+      "step": "restored_ui_state",
+      "t": 1798742396.752,
+      "taps_preserved": true,
+      "text_preserved": true,
+      "package": "com.example.aemuhello",
+      "activity": null
+    },
+    {
+      "step": "screenshot_restored",
+      "t": 1798742397.672,
+      "width": 324,
+      "height": 720,
+      "bytes": 34991
+    }
+  ]
+}
