@@ -43,11 +43,16 @@ pub struct BootImage {
 
 /// Load a bzImage and optional initrd, write the command line and construct
 /// the Linux boot zero page at `0x7000`.
+///
+/// `acpi_rsdp` is the guest physical address of the ACPI RSDP handed to the
+/// kernel through `boot_params.acpi_rsdp_addr` (zero when no ACPI tables are
+/// present, which makes the kernel fall back to scanning the FSEG).
 pub fn load_guest(
     mem: &GuestMemory,
     kernel: &[u8],
     initrd: Option<&[u8]>,
     cmdline: &str,
+    acpi_rsdp: Option<u64>,
 ) -> Result<BootImage> {
     if cmdline.len() + 1 > CMDLINE_MAX_SIZE as usize {
         return Err(AemuError::InvalidInput(format!(
@@ -152,6 +157,7 @@ pub fn load_guest(
     params.hdr.header = KERNEL_HDR_MAGIC;
     params.hdr.cmd_line_ptr = CMDLINE_START as u32;
     params.ext_cmd_line_ptr = 0;
+    params.acpi_rsdp_addr = acpi_rsdp.unwrap_or(0);
     params.hdr.ramdisk_image = initrd_range.map(|(start, _)| start as u32).unwrap_or(0);
     params.hdr.ramdisk_size = initrd_range
         .map(|(start, end)| (end - start) as u32)
@@ -262,7 +268,8 @@ mod tests {
         let mem = map_guest_memory(64).unwrap();
         let kernel = fake_bzimage(XLF_KERNEL_64, 0x10_0000, 0);
         let initrd = vec![0x5a; 0x2000];
-        let image = load_guest(&mem, &kernel, Some(&initrd), "console=ttyS0 panic=-1").unwrap();
+        let image =
+            load_guest(&mem, &kernel, Some(&initrd), "console=ttyS0 panic=-1", None).unwrap();
         assert_eq!(image.kernel_load, 0x10_0000);
         assert_eq!(image.entry, 0x10_0200);
         let (start, end) = image.initrd.unwrap();
@@ -292,13 +299,33 @@ mod tests {
         mem.read_slice(&mut cmd, GuestAddress(CMDLINE_START))
             .unwrap();
         assert!(cmd.starts_with(b"console=ttyS0 panic=-1\0"));
+        assert_eq!(
+            u64::from_le_bytes(params_bytes[0x070..0x078].try_into().unwrap()),
+            0,
+            "acpi_rsdp_addr is zero without firmware"
+        );
+    }
+
+    #[test]
+    fn writes_acpi_rsdp_into_boot_params() {
+        let mem = map_guest_memory(64).unwrap();
+        let kernel = fake_bzimage(XLF_KERNEL_64, 0x10_0000, 0);
+        load_guest(&mem, &kernel, None, "console=ttyS0", Some(0xe_0000)).unwrap();
+        let mut params_bytes = vec![0u8; 4096];
+        mem.read_slice(&mut params_bytes, GuestAddress(ZERO_PAGE_START))
+            .unwrap();
+        assert_eq!(
+            u64::from_le_bytes(params_bytes[0x070..0x078].try_into().unwrap()),
+            0xe_0000,
+            "boot_params.acpi_rsdp_addr"
+        );
     }
 
     #[test]
     fn rejects_non_64bit_entry() {
         let mem = map_guest_memory(64).unwrap();
         let kernel = fake_bzimage(0, 0x10_0000, 0);
-        let err = load_guest(&mem, &kernel, None, "").unwrap_err();
+        let err = load_guest(&mem, &kernel, None, "", None).unwrap_err();
         assert!(matches!(err, AemuError::Unsupported(_)), "{err:?}");
     }
 
@@ -306,7 +333,8 @@ mod tests {
     fn rejects_too_small_memory_or_initrd_overlap() {
         let mem = map_guest_memory(32).unwrap();
         let kernel = fake_bzimage(XLF_KERNEL_64, 0x10_0000, 0);
-        let err = load_guest(&mem, &kernel, Some(&vec![0u8; 31 * 1024 * 1024]), "").unwrap_err();
+        let err =
+            load_guest(&mem, &kernel, Some(&vec![0u8; 31 * 1024 * 1024]), "", None).unwrap_err();
         assert!(matches!(err, AemuError::InvalidInput(_)), "{err:?}");
     }
 

@@ -2,14 +2,17 @@
 //!
 //! Usage:
 //!   cargo run -p aemu-vmm --example boot_linux -- [--disk PATH] [--console] \
-//!     <kernel-bzImage> [initrd|-] [memory_mb] [timeout_ms] [cmdline...]
+//!     [--no-acpi] <kernel-bzImage> [initrd|-] [memory_mb] [timeout_ms] [cmdline...]
 //!
 //! `--disk PATH` attaches a raw disk image as a virtio-blk device on MMIO
-//! slot 0; `--console` attaches a virtio-console on slot 1. Both are exposed
-//! to the guest through `virtio_mmio.device=` command line entries appended
-//! automatically. Pass `0` as timeout_ms to wait until the guest resets/powers
-//! off. The process prints captured serial output to stdout and a JSON summary
-//! to stderr. It requires `/dev/kvm`; no GPU is used.
+//! slot 0; `--console` attaches a virtio-console on slot 1. By default ACPI
+//! tables (RSDP/XSDT/FADT/MADT/DSDT) are loaded into the FSEG and describe both
+//! slots as `LNRO0005` devices, so no command line hints are needed.
+//! `--no-acpi` disables the tables and falls back to `virtio_mmio.device=`
+//! command line entries appended automatically. Pass `0` as timeout_ms to wait
+//! until the guest resets/powers off. The process prints captured serial output
+//! to stdout and a JSON summary to stderr. It requires `/dev/kvm`; no GPU is
+//! used.
 
 use aemu_vmm::{DEFAULT_MEMORY_MB, NativeVm, VmConfig, VmExitReason};
 use std::path::PathBuf;
@@ -17,7 +20,7 @@ use std::time::Duration;
 
 fn usage() -> ! {
     eprintln!(
-        "usage: boot_linux [--disk PATH] [--console] <kernel-bzImage> [initrd|-] [memory_mb] [timeout_ms] [cmdline...]"
+        "usage: boot_linux [--disk PATH] [--console] [--no-acpi] <kernel-bzImage> [initrd|-] [memory_mb] [timeout_ms] [cmdline...]"
     );
     std::process::exit(2);
 }
@@ -26,6 +29,7 @@ fn main() {
     let mut raw: Vec<String> = std::env::args().skip(1).collect();
     let mut disk: Option<PathBuf> = None;
     let mut console = false;
+    let mut acpi = true;
     while let Some(flag) = raw.first() {
         match flag.as_str() {
             "--disk" => {
@@ -37,6 +41,10 @@ fn main() {
             }
             "--console" => {
                 console = true;
+                raw.remove(0);
+            }
+            "--no-acpi" => {
+                acpi = false;
                 raw.remove(0);
             }
             _ => break,
@@ -72,6 +80,7 @@ fn main() {
         cmdline,
         virtio_blk: disk,
         virtio_console: console,
+        acpi,
         ..VmConfig::default()
     };
 

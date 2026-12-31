@@ -106,7 +106,8 @@ Environment: `AEMU_DATA_DIR`, `ANDROID_SDK_ROOT`/`ANDROID_HOME`,
 | `aemu-mcp` | MCP tool registry, schemas, stdio + Streamable HTTP transports |
 | `aemu-android` | `adb` runner (argv vectors, timeouts, caps), logcat/UI parsers, emulator console client, input/gesture translation |
 | `aemu-compat` | AVD configuration, port allocator, emulator process lifecycle, snapshots, software-GPU enforcement |
-| `aemu-vmm` | Pure-Rust KVM x86_64 microVM: bzImage/initrd loader, long-mode boot, 16550 UART, i8042 reset, vCPU thread |
+| `aemu-vmm` | Pure-Rust KVM x86_64 microVM: bzImage/initrd loader, long-mode boot, 16550 UART, i8042 reset, virtio-mmio bus, ACPI hand-off, vCPU thread |
+| `aemu-fw` | ACPI discovery tables for x86_64: RSDP, XSDT/RSDT, FADT, MADT and DSDT with `LNRO0005` virtio-mmio nodes |
 | `aemu-graphics` | Pure-Rust framebuffer, damage rectangles, software rasterizer, PNG/JPEG encode/decode, scaling |
 | `aemu-input` | Deterministic gesture planning (tap/swipe/drag/long-press/multi-touch), key and text validation |
 | `aemu-storage` | Content-addressed blob store, manifests, workspaces, leases, snapshot trees, GC |

@@ -31,6 +31,12 @@ pub struct VmConfig {
     /// Expose a virtio-console device (port 0, plus the control queue) on
     /// MMIO slot 1.
     pub virtio_console: bool,
+    /// Load ACPI discovery tables (RSDP/XSDT/RSDT/FADT/MADT/DSDT) into the
+    /// FSEG and pass the RSDP address to the kernel. When enabled, Linux
+    /// discovers the virtio-mmio slots through ACPI (`LNRO0005` nodes with an
+    /// MMIO window and GSI) and no `virtio_mmio.device=` command line hints
+    /// are appended. Disable to fall back to the legacy command-line hints.
+    pub acpi: bool,
 }
 
 impl Default for VmConfig {
@@ -44,6 +50,7 @@ impl Default for VmConfig {
             serial_capture_limit: 4 * 1024 * 1024,
             virtio_blk: None,
             virtio_console: false,
+            acpi: true,
         }
     }
 }

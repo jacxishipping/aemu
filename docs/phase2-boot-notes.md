@@ -188,7 +188,7 @@ Cuttlefish sets `persist.adb.tcp.port=5555` in `device.mk` and its host
 
 | # | Task | Wave | Risk | Notes |
 | --- | --- | --- | --- | --- |
-| 1 | `aemu-fw` ACPI tables (RSDP/XSDT/FADT/MADT/DSDT with 8 `LNRO0005`) and hand-off in the loader/boot params | 2 | M | Task D in progress |
+| 1 | `aemu-fw` ACPI tables (RSDP/XSDT/FADT/MADT/DSDT with 8 `LNRO0005`) and hand-off in the loader/boot params | 2 | M | Task D done: `docs/evidence/phase2-acpi.md`; MADT advertises 1 CPU (BSP only), up to 16 DSDT nodes |
 | 2 | Attach gpu (slot 2), input (slot 3), net (slot 4) to the MMIO bus; irqchip line injection (GSI vs ISA) | 2 | M | `bus.rs` already tolerant |
 | 3 | vCPU exit dispatch for KVM_IRQ_LINE / in-kernel irqchip, AP bring-up (INIT/SIPI), 2–4 vCPU | 2 | L | multi-vCPU is the biggest VMM risk |
 | 4 | Native snapshot: vCPU regs + RAM + device state into `aemu-storage` content-addressed snapshots, restore | 2 | M | reuse Phase 1 snapshot manifest format |

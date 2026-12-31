@@ -78,6 +78,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "aemu-fw"
+version = "0.1.0"
+dependencies = [
+ "aemu-core",
+]
+
+[[package]]
 name = "aemu-graphics"
 version = "0.1.0"
 dependencies = [
@@ -168,6 +175,7 @@ name = "aemu-vmm"
 version = "0.1.0"
 dependencies = [
  "aemu-core",
+ "aemu-fw",
  "aemu-virtio",
  "kvm-bindings",
  "kvm-ioctls",

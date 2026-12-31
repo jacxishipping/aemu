@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/aemu-core",
+    "crates/aemu-fw",
     "crates/aemu-graphics",
     "crates/aemu-input",
     "crates/aemu-storage",
@@ -42,6 +43,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"]
 uuid = { version = "1.16", features = ["v4", "serde"] }
 
 aemu-core = { path = "crates/aemu-core" }
+aemu-fw = { path = "crates/aemu-fw" }
 aemu-graphics = { path = "crates/aemu-graphics" }
 aemu-input = { path = "crates/aemu-input" }
 aemu-storage = { path = "crates/aemu-storage" }

@@ -95,7 +95,8 @@ AEMU_CONSOLE_HELLO
 
 ## Not yet done
 
-- Firmware (ACPI) discovery for the slots is Task D; the command line entries
+- Firmware (ACPI) discovery for the slots landed in Task D (`docs/evidence/phase2-acpi.md`)
+  and is now the default; the command line entries
   are appended automatically until then.
 - Only virtio-blk (slot 0) and virtio-console (slot 1) are configurable in
   `VmConfig` (`virtio_blk: Option<PathBuf>`, `virtio_console: bool`); GPU and

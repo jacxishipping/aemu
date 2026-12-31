@@ -27,7 +27,7 @@ process, snapshots UART, vCPU     gestures, install/launch
         └──────────────┴───────────────┘
                        ▼
               aemu-core types
-   (aemu-graphics, aemu-input, aemu-storage, aemu-virtio support the above)
+   (aemu-graphics, aemu-input, aemu-storage, aemu-virtio, aemu-fw support the above)
 ```
 
 Dependency rules:
@@ -104,6 +104,12 @@ to `swiftshader_indirect`.
   `SerialOutput` buffer with a condition variable for waits), i8042 reset port
   and ACPI-style poweroff, plus the `aemu-virtio` MMIO bus and queue/device
   state used by the virtio workstream.
+- Discovery: `aemu-fw` builds RSDP/XSDT/RSDT/FADT/MADT/DSDT tables (16-byte
+  aligned in the reserved FSEG below 1 MiB) describing attached virtio-mmio
+  slots as `LNRO0005` devices with their MMIO window and GSI, plus `_S5`
+  poweroff. `NativeVm` copies them into guest RAM, passes the RSDP address in
+  `boot_params.acpi_rsdp_addr` and stops appending `virtio_mmio.device=`
+  command line hints; `VmConfig.acpi = false` keeps the legacy hint path.
 - `native` instances expose only `start/stop/delete`, `wait_for`
   (`BootCompleted` and `LogContains` read the serial console), snapshots
   (metadata-only, not restorable) and metrics. ADB-based tools return
@@ -123,6 +129,8 @@ to `swiftshader_indirect`.
   workspaces and snapshot trees for native snapshots; AVD snapshots use the
   emulator's own mechanism plus runtime manifests.
 - `aemu-virtio` provides queue/transport and device state consumed by the VMM.
+- `aemu-fw` provides the ACPI tables and the guest hand-off contract consumed
+  by the VMM.
 
 ## Errors and limits
 

@@ -6,6 +6,7 @@ use crate::loader::{BootImage, load_guest};
 use crate::memory::{GuestMemory, host_base_address, map_guest_memory};
 use crate::uart::{SerialOutput, UART_BASE, UART_IRQ, UART_LEN, Uart16550};
 use aemu_core::{AemuError, Result};
+use aemu_fw::{Firmware, FirmwareConfig};
 use aemu_virtio::{BlockDevice, ConsoleDevice, FileDisk};
 use kvm_bindings::{
     KVM_MAX_CPUID_ENTRIES, KVM_PIT_SPEAKER_DUMMY, kvm_pit_config, kvm_userspace_memory_region,
@@ -172,6 +173,7 @@ pub struct NativeVm {
     vcpu: Option<VcpuFd>,
     control: VmControl,
     bus: MmioBus,
+    firmware: Option<Firmware>,
 }
 
 impl NativeVm {
@@ -201,13 +203,34 @@ impl NativeVm {
             let console = ConsoleDevice::new(VIRTIO_CONSOLE_CAPTURE_LIMIT);
             bus.attach_console(CONSOLE_MMIO_SLOT, console)?;
         }
-        let cmdline = effective_cmdline(&config.cmdline, &bus);
+        // With ACPI the DSDT describes every attached virtio-mmio slot, so the
+        // legacy `virtio_mmio.device=` command line hints are not appended
+        // (they would register duplicate platform devices for the same slot).
+        let cmdline = effective_cmdline(&config.cmdline, &bus, config.acpi);
         if !bus.attached_slots().is_empty() {
             info!(slots = ?bus.attached_slots(), "virtio-mmio devices attached");
         }
 
+        // Only the BSP is run by this VMM, so the MADT describes one CPU
+        // regardless of the requested `cpus` count until AP bring-up lands.
+        let firmware = build_firmware(&bus, config.acpi)?;
+        let rsdp_addr = firmware.as_ref().map(Firmware::rsdp_address);
+
         let memory = Arc::new(map_guest_memory(config.memory_mb)?);
-        let image = load_guest(&memory, &kernel, initrd.as_deref(), &cmdline)?;
+        let image = load_guest(&memory, &kernel, initrd.as_deref(), &cmdline, rsdp_addr)?;
+        if let Some(firmware) = firmware.as_ref() {
+            write_firmware(&memory, firmware)?;
+            let layout = firmware.layout();
+            info!(
+                rsdp = format_args!("0x{:x}", layout.rsdp),
+                xsdt = format_args!("0x{:x}", layout.xsdt),
+                fadt = format_args!("0x{:x}", layout.fadt),
+                madt = format_args!("0x{:x}", layout.madt),
+                dsdt = format_args!("0x{:x}", layout.dsdt),
+                slots = bus.attached_slots().len(),
+                "ACPI tables loaded"
+            );
+        }
         info!(
             kernel_load = format_args!("0x{:x}", image.kernel_load),
             entry = format_args!("0x{:x}", image.entry),
@@ -273,6 +296,7 @@ impl NativeVm {
             vcpu: Some(vcpu),
             control: VmControl::new(),
             bus,
+            firmware,
         })
     }
 
@@ -313,6 +337,11 @@ impl NativeVm {
     /// Attached virtio-mmio devices, for diagnostics and tests.
     pub fn bus(&self) -> &MmioBus {
         &self.bus
+    }
+
+    /// The ACPI tables installed in guest memory, when ACPI is enabled.
+    pub fn firmware(&self) -> Option<&Firmware> {
+        self.firmware.as_ref()
     }
 
     /// Run the boot vCPU until guest reset/shutdown, an external stop, or the
@@ -432,6 +461,10 @@ impl NativeVm {
                             ISA_DEBUG_EXIT_PORT => {
                                 return Ok(VmExitReason::DebugExit { value });
                             }
+                            QEMU_DEBUG_POWEROFF_PORT if is_acpi_s5_sleep(data) => {
+                                debug!("guest poweroff via ACPI PM1a SLP_EN");
+                                return Ok(VmExitReason::Shutdown);
+                            }
                             QEMU_DEBUG_POWEROFF_PORT if value == QEMU_DEBUG_POWEROFF_VALUE => {
                                 return Ok(VmExitReason::Shutdown);
                             }
@@ -532,11 +565,48 @@ fn sync_mmio_irqs(vm_fd: &VmFd, bus: &MmioBus, applied: &mut u32) -> Result<()> 
     Ok(())
 }
 
+/// Build the ACPI discovery tables for the current platform when enabled.
+///
+/// The DSDT gets one `LNRO0005` device per attached virtio-mmio slot with
+/// the slot's MMIO window and legacy-routed GSI (5, 6, 7, 10..13, 15). The
+/// tables always advertise one CPU because only the BSP runs.
+fn build_firmware(bus: &MmioBus, enabled: bool) -> Result<Option<Firmware>> {
+    if !enabled {
+        return Ok(None);
+    }
+    let devices = bus.attached_slots().into_iter().filter_map(|slot| {
+        let (Some(base), Some(irq)) = (slot_base(slot), slot_irq(slot)) else {
+            return None;
+        };
+        Some((base, irq))
+    });
+    let mut config = FirmwareConfig::default().with_cpus(1);
+    config.devices = devices.collect();
+    Firmware::build(config).map(Some)
+}
+
+/// Copy every ACPI table blob into guest RAM.
+fn write_firmware(memory: &GuestMemory, firmware: &Firmware) -> Result<()> {
+    use vm_memory::Bytes as _;
+    for (gpa, bytes) in firmware.blobs() {
+        memory
+            .write_slice(bytes, vm_memory::GuestAddress(*gpa))
+            .map_err(|err| {
+                AemuError::Backend(format!("failed to write ACPI table at 0x{gpa:x}: {err:?}"))
+            })?;
+    }
+    Ok(())
+}
+
 /// Append a `virtio_mmio.device=` command line entry for every attached slot
 /// the line does not already describe. Linux turns each entry into a platform
-/// device; firmware (ACPI) discovery will supersede this in a later phase.
-fn effective_cmdline(cmdline: &str, bus: &MmioBus) -> String {
+/// device. This is the legacy discovery path used when `acpi` is disabled;
+/// with ACPI enabled the DSDT describes the same slots instead.
+fn effective_cmdline(cmdline: &str, bus: &MmioBus, acpi: bool) -> String {
     let mut line = cmdline.trim_end().to_string();
+    if acpi {
+        return line;
+    }
     for slot in bus.attached_slots() {
         let (Some(base), Some(irq)) = (slot_base(slot), slot_irq(slot)) else {
             continue;
@@ -553,6 +623,12 @@ fn effective_cmdline(cmdline: &str, bus: &MmioBus) -> String {
         ));
     }
     line
+}
+
+/// ACPI PM1a control write that enters S5: `SLP_EN` (bit 13) set with
+/// `SLP_TYP` (bits 10..12) equal to 0, the type the DSDT's `_S5` names.
+fn is_acpi_s5_sleep(data: &[u8]) -> bool {
+    data.len() >= 2 && (u16::from_le_bytes([data[0], data[1]]) & 0x3c00) == 0x2000
 }
 
 fn spawn_watchdog(ctl: VmControl, timeout: Duration) {
@@ -607,6 +683,7 @@ fn current_thread_id() -> u64 {
 mod tests {
     use super::*;
     use crate::config::DEFAULT_CMDLINE;
+    use vm_memory::Bytes as _;
 
     #[test]
     fn config_validation_rejects_missing_kernel() {
@@ -624,16 +701,78 @@ mod tests {
     #[test]
     fn cmdline_appends_virtio_mmio_entries_for_attached_slots() {
         let mut bus = MmioBus::new();
-        assert_eq!(effective_cmdline("console=ttyS0", &bus), "console=ttyS0");
+        assert_eq!(
+            effective_cmdline("console=ttyS0", &bus, false),
+            "console=ttyS0"
+        );
         bus.attach_console(CONSOLE_MMIO_SLOT, ConsoleDevice::new(16))
             .unwrap();
         assert_eq!(
-            effective_cmdline("console=ttyS0", &bus),
+            effective_cmdline("console=ttyS0", &bus, false),
             "console=ttyS0 virtio_mmio.device=0x1000@0xd0001000:6"
         );
         // A line that already names the slot base is left untouched.
         let existing = "console=ttyS0 virtio_mmio.device=0x1000@0xd0001000:6";
-        assert_eq!(effective_cmdline(existing, &bus), existing);
+        assert_eq!(effective_cmdline(existing, &bus, false), existing);
+        // With ACPI discovery the DSDT describes the slots: no hints appended.
+        assert_eq!(
+            effective_cmdline("console=ttyS0", &bus, true),
+            "console=ttyS0"
+        );
+    }
+
+    #[test]
+    fn firmware_tables_describe_attached_slots() {
+        let bus = MmioBus::new();
+        assert!(build_firmware(&bus, false).unwrap().is_none());
+        let firmware = build_firmware(&bus, true).unwrap().unwrap();
+        assert_eq!(firmware.rsdp_address(), 0xe_0000);
+        assert_eq!(
+            aemu_fw::dsdt::parse_devices(firmware.table(b"DSDT").unwrap())
+                .unwrap()
+                .len(),
+            0
+        );
+
+        let mut bus = MmioBus::new();
+        bus.attach_console(CONSOLE_MMIO_SLOT, ConsoleDevice::new(16))
+            .unwrap();
+        let firmware = build_firmware(&bus, true).unwrap().unwrap();
+        let devices = aemu_fw::dsdt::parse_devices(firmware.table(b"DSDT").unwrap()).unwrap();
+        assert_eq!(devices.len(), 1);
+        assert_eq!(
+            u64::from(devices[0].base),
+            slot_base(CONSOLE_MMIO_SLOT).unwrap()
+        );
+        assert_eq!(devices[0].size, MMIO_SLOT_SIZE as u32);
+        assert_eq!(devices[0].irq, slot_irq(CONSOLE_MMIO_SLOT).unwrap());
+        assert_eq!(devices[0].hid, aemu_fw::VIRTIO_MMIO_HID);
+    }
+
+    #[test]
+    fn acpi_s5_sleep_detection() {
+        assert!(is_acpi_s5_sleep(&0x2000u16.to_le_bytes())); // SLP_TYP 0, SLP_EN
+        assert!(!is_acpi_s5_sleep(&0x2400u16.to_le_bytes())); // SLP_TYP 1
+        assert!(!is_acpi_s5_sleep(&[0x00])); // byte write to 0x604
+        assert!(!is_acpi_s5_sleep(&0x34u16.to_le_bytes()));
+    }
+
+    #[test]
+    fn firmware_is_written_into_guest_memory() {
+        let mem = map_guest_memory(32).unwrap();
+        let mut bus = MmioBus::new();
+        bus.attach_console(CONSOLE_MMIO_SLOT, ConsoleDevice::new(16))
+            .unwrap();
+        let firmware = build_firmware(&bus, true).unwrap().unwrap();
+        write_firmware(&mem, &firmware).unwrap();
+        let mut rsdp = vec![0u8; aemu_fw::RSDP_LEN];
+        mem.read_slice(&mut rsdp, vm_memory::GuestAddress(0xe_0000))
+            .unwrap();
+        assert_eq!(&rsdp[..8], b"RSD PTR ");
+        let mut dsdt = vec![0u8; firmware.table(b"DSDT").unwrap().len()];
+        mem.read_slice(&mut dsdt, vm_memory::GuestAddress(firmware.layout().dsdt))
+            .unwrap();
+        assert_eq!(&dsdt[..4], b"DSDT");
     }
 
     #[test]
