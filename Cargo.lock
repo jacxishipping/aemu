@@ -166,6 +166,7 @@ name = "aemu-vmm"
 version = "0.1.0"
 dependencies = [
  "aemu-core",
+ "aemu-virtio",
  "kvm-bindings",
  "kvm-ioctls",
  "libc",

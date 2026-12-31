@@ -1,4 +1,4 @@
-use crate::mmio::{DEVICE_TYPE_BLOCK, VirtioDevice};
+use crate::mmio::{DEVICE_TYPE_BLOCK, VIRTIO_F_VERSION_1, VirtioDevice};
 use crate::queue::{DescriptorChain, GuestMem, VirtQueue};
 use aemu_core::{AemuError, Result};
 use std::fs::{File, OpenOptions};
@@ -381,7 +381,9 @@ impl VirtioDevice for BlockDevice {
     }
 
     fn device_features(&self) -> u64 {
-        let mut features = self.features as u64;
+        // The MMIO transport is modern-only (version 2), so VIRTIO_F_VERSION_1
+        // must be offered for a Linux driver to accept the device.
+        let mut features = (self.features as u64) | VIRTIO_F_VERSION_1;
         if self.read_only {
             // VIRTIO_BLK_F_RO = bit 5.
             features |= 1 << 5;

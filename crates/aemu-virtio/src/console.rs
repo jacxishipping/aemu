@@ -1,4 +1,4 @@
-use crate::mmio::{DEVICE_TYPE_CONSOLE, VirtioDevice};
+use crate::mmio::{DEVICE_TYPE_CONSOLE, VIRTIO_F_VERSION_1, VirtioDevice};
 use crate::queue::{GuestMem, VirtQueue};
 use aemu_core::{AemuError, Result};
 use std::collections::VecDeque;
@@ -197,11 +197,8 @@ impl VirtioDevice for ConsoleDevice {
     }
 
     fn device_features(&self) -> u64 {
-        let mut f = self.features as u64;
-        if self.features & VIRTIO_CONSOLE_F_MULTIPORT != 0 {
-            f |= 1 << 32; // VIRTIO_F_VERSION_1
-        }
-        f
+        // Modern (version 2) MMIO transport: VERSION_1 is always offered.
+        (self.features as u64) | VIRTIO_F_VERSION_1
     }
 
     fn queue_count(&self) -> usize {

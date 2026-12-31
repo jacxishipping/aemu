@@ -26,6 +26,11 @@ pub struct VmConfig {
     pub cmdline: String,
     /// Upper bound on retained serial output, in bytes.
     pub serial_capture_limit: usize,
+    /// Optional raw disk image exposed as a virtio-blk device on MMIO slot 0.
+    pub virtio_blk: Option<PathBuf>,
+    /// Expose a virtio-console device (port 0, plus the control queue) on
+    /// MMIO slot 1.
+    pub virtio_console: bool,
 }
 
 impl Default for VmConfig {
@@ -37,6 +42,8 @@ impl Default for VmConfig {
             initrd: None,
             cmdline: DEFAULT_CMDLINE.to_string(),
             serial_capture_limit: 4 * 1024 * 1024,
+            virtio_blk: None,
+            virtio_console: false,
         }
     }
 }

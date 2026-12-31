@@ -8,6 +8,7 @@ description = "Pure-Rust KVM x86_64 microVM and Linux boot path for AEMU"
 
 [dependencies]
 aemu-core.workspace = true
+aemu-virtio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

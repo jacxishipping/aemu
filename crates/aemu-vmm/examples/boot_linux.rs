@@ -1,12 +1,15 @@
 //! Boot a Linux bzImage + optional initrd on KVM and print the serial console.
 //!
 //! Usage:
-//!   cargo run -p aemu-vmm --example boot_linux -- \
-//!     <kernel-bzImage> [initrd] [memory_mb] [timeout_ms] [cmdline...]
+//!   cargo run -p aemu-vmm --example boot_linux -- [--disk PATH] [--console] \
+//!     <kernel-bzImage> [initrd|-] [memory_mb] [timeout_ms] [cmdline...]
 //!
-//! Pass `0` as timeout_ms to wait until the guest resets/powers off. The
-//! process prints captured serial output to stdout and a JSON summary to
-//! stderr. It requires `/dev/kvm`; no GPU is used.
+//! `--disk PATH` attaches a raw disk image as a virtio-blk device on MMIO
+//! slot 0; `--console` attaches a virtio-console on slot 1. Both are exposed
+//! to the guest through `virtio_mmio.device=` command line entries appended
+//! automatically. Pass `0` as timeout_ms to wait until the guest resets/powers
+//! off. The process prints captured serial output to stdout and a JSON summary
+//! to stderr. It requires `/dev/kvm`; no GPU is used.
 
 use aemu_vmm::{DEFAULT_MEMORY_MB, NativeVm, VmConfig, VmExitReason};
 use std::path::PathBuf;
@@ -14,13 +17,32 @@ use std::time::Duration;
 
 fn usage() -> ! {
     eprintln!(
-        "usage: boot_linux <kernel-bzImage> [initrd|-] [memory_mb] [timeout_ms] [cmdline...]"
+        "usage: boot_linux [--disk PATH] [--console] <kernel-bzImage> [initrd|-] [memory_mb] [timeout_ms] [cmdline...]"
     );
     std::process::exit(2);
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut raw: Vec<String> = std::env::args().skip(1).collect();
+    let mut disk: Option<PathBuf> = None;
+    let mut console = false;
+    while let Some(flag) = raw.first() {
+        match flag.as_str() {
+            "--disk" => {
+                if raw.len() < 2 {
+                    usage();
+                }
+                disk = Some(PathBuf::from(raw.remove(1)));
+                raw.remove(0);
+            }
+            "--console" => {
+                console = true;
+                raw.remove(0);
+            }
+            _ => break,
+        }
+    }
+    let args = raw;
     if args.is_empty() {
         usage();
     }
@@ -48,6 +70,8 @@ fn main() {
         kernel: Some(kernel),
         initrd,
         cmdline,
+        virtio_blk: disk,
+        virtio_console: console,
         ..VmConfig::default()
     };
 
@@ -67,6 +91,9 @@ fn main() {
                 "summary: elapsed_ms={} serial_bytes={} exit={:?}",
                 outcome.elapsed_ms, outcome.serial_bytes, outcome.exit_reason
             );
+            if !outcome.virtio_console.is_empty() {
+                eprintln!("--- virtio-console ---\n{}", outcome.virtio_console);
+            }
             if !matches!(
                 outcome.exit_reason,
                 VmExitReason::Reset | VmExitReason::Shutdown | VmExitReason::DebugExit { .. }

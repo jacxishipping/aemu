@@ -1,10 +1,12 @@
 use crate::boot::{configure_boot_vcpu, cpuid_entry_limit};
+use crate::bus::{MMIO_SLOT_SIZE, MemoryGuestMem, MmioBus, slot_base, slot_irq};
 use crate::config::VmConfig;
 use crate::error::{kvm_error, kvm_setup_error};
 use crate::loader::{BootImage, load_guest};
 use crate::memory::{GuestMemory, host_base_address, map_guest_memory};
 use crate::uart::{SerialOutput, UART_BASE, UART_IRQ, UART_LEN, Uart16550};
 use aemu_core::{AemuError, Result};
+use aemu_virtio::{BlockDevice, ConsoleDevice, FileDisk};
 use kvm_bindings::{
     KVM_MAX_CPUID_ENTRIES, KVM_PIT_SPEAKER_DUMMY, kvm_pit_config, kvm_userspace_memory_region,
 };
@@ -25,6 +27,12 @@ const I8042_RESET_COMMAND: u8 = 0xfe;
 const RESET_CONTROL_PORT: u16 = 0xcf9;
 const QEMU_DEBUG_POWEROFF_PORT: u16 = 0x604;
 const QEMU_DEBUG_POWEROFF_VALUE: u8 = 0x34;
+/// MMIO slot carrying the optional virtio-blk disk.
+pub const BLOCK_MMIO_SLOT: usize = 0;
+/// MMIO slot carrying the optional virtio-console device.
+pub const CONSOLE_MMIO_SLOT: usize = 1;
+/// Retained virtio-console output, in bytes.
+const VIRTIO_CONSOLE_CAPTURE_LIMIT: usize = 1024 * 1024;
 
 /// Why the vCPU loop stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -61,6 +69,9 @@ pub struct BootOutcome {
     /// Captured serial console text (lossy UTF-8).
     pub serial: String,
     pub serial_bytes: u64,
+    /// Captured virtio-console host output (empty when no console is attached).
+    #[serde(default)]
+    pub virtio_console: String,
     pub elapsed_ms: u64,
 }
 
@@ -160,6 +171,7 @@ pub struct NativeVm {
     serial: Arc<SerialOutput>,
     vcpu: Option<VcpuFd>,
     control: VmControl,
+    bus: MmioBus,
 }
 
 impl NativeVm {
@@ -179,8 +191,23 @@ impl NativeVm {
             None => None,
         };
 
+        let mut bus = MmioBus::new();
+        if let Some(path) = config.virtio_blk.as_deref() {
+            let disk = FileDisk::open(path)?;
+            let block = BlockDevice::new(Box::new(disk))?;
+            bus.attach_block(BLOCK_MMIO_SLOT, block)?;
+        }
+        if config.virtio_console {
+            let console = ConsoleDevice::new(VIRTIO_CONSOLE_CAPTURE_LIMIT);
+            bus.attach_console(CONSOLE_MMIO_SLOT, console)?;
+        }
+        let cmdline = effective_cmdline(&config.cmdline, &bus);
+        if !bus.attached_slots().is_empty() {
+            info!(slots = ?bus.attached_slots(), "virtio-mmio devices attached");
+        }
+
         let memory = Arc::new(map_guest_memory(config.memory_mb)?);
-        let image = load_guest(&memory, &kernel, initrd.as_deref(), &config.cmdline)?;
+        let image = load_guest(&memory, &kernel, initrd.as_deref(), &cmdline)?;
         info!(
             kernel_load = format_args!("0x{:x}", image.kernel_load),
             entry = format_args!("0x{:x}", image.entry),
@@ -245,6 +272,7 @@ impl NativeVm {
             serial,
             vcpu: Some(vcpu),
             control: VmControl::new(),
+            bus,
         })
     }
 
@@ -282,6 +310,11 @@ impl NativeVm {
         &self.memory
     }
 
+    /// Attached virtio-mmio devices, for diagnostics and tests.
+    pub fn bus(&self) -> &MmioBus {
+        &self.bus
+    }
+
     /// Run the boot vCPU until guest reset/shutdown, an external stop, or the
     /// boot timeout. `timeout == Duration::ZERO` waits indefinitely.
     ///
@@ -315,6 +348,12 @@ impl NativeVm {
                     exit_reason,
                     serial: self.serial.snapshot(),
                     serial_bytes: self.serial.total_bytes(),
+                    virtio_console: self
+                        .bus
+                        .device(CONSOLE_MMIO_SLOT)
+                        .and_then(|device| device.console())
+                        .map(ConsoleDevice::output)
+                        .unwrap_or_default(),
                     elapsed_ms,
                 })
             }
@@ -322,9 +361,10 @@ impl NativeVm {
         }
     }
 
-    fn run_vcpu(&self, mut vcpu: VcpuFd) -> Result<VmExitReason> {
+    fn run_vcpu(&mut self, mut vcpu: VcpuFd) -> Result<VmExitReason> {
         let mut uart = Uart16550::new();
         let mut applied_irq = false;
+        let mut applied_mmio_irq: u32 = 0;
         let mut unknown_reads = 0u64;
         let mut unknown_writes = 0u64;
         debug_assert_eq!(cpuid_entry_limit(), KVM_MAX_CPUID_ENTRIES);
@@ -402,6 +442,14 @@ impl NativeVm {
                         }
                     }
                 }
+                VcpuExit::MmioRead(addr, data) => {
+                    self.bus.read(addr, data);
+                }
+                VcpuExit::MmioWrite(addr, data) => {
+                    let mem = MemoryGuestMem::new(&self.memory);
+                    self.bus.write(addr, data, &mem);
+                    sync_mmio_irqs(&self.vm_fd, &self.bus, &mut applied_mmio_irq)?;
+                }
                 VcpuExit::Hlt | VcpuExit::IrqWindowOpen | VcpuExit::Intr => continue,
                 VcpuExit::Shutdown => return Ok(VmExitReason::Shutdown),
                 VcpuExit::Debug(_) => continue,
@@ -458,6 +506,53 @@ fn sync_irq(vm_fd: &VmFd, applied: &mut bool, uart: &Uart16550) -> Result<()> {
         *applied = want;
     }
     Ok(())
+}
+
+/// Drive each attached slot's GSI to match the transport interrupt status.
+fn sync_mmio_irqs(vm_fd: &VmFd, bus: &MmioBus, applied: &mut u32) -> Result<()> {
+    let want = bus.irq_bitmap();
+    let changed = want ^ *applied;
+    if changed == 0 {
+        return Ok(());
+    }
+    for slot in 0..crate::bus::MMIO_MAX_SLOTS {
+        let bit = 1u32 << slot;
+        if changed & bit == 0 {
+            continue;
+        }
+        let level = want & bit != 0;
+        let Some(irq) = slot_irq(slot) else {
+            continue;
+        };
+        vm_fd
+            .set_irq_line(irq, level)
+            .map_err(|err| kvm_error("KVM_IRQ_LINE", err))?;
+    }
+    *applied = want;
+    Ok(())
+}
+
+/// Append a `virtio_mmio.device=` command line entry for every attached slot
+/// the line does not already describe. Linux turns each entry into a platform
+/// device; firmware (ACPI) discovery will supersede this in a later phase.
+fn effective_cmdline(cmdline: &str, bus: &MmioBus) -> String {
+    let mut line = cmdline.trim_end().to_string();
+    for slot in bus.attached_slots() {
+        let (Some(base), Some(irq)) = (slot_base(slot), slot_irq(slot)) else {
+            continue;
+        };
+        let base_text = format!("0x{base:x}");
+        if line.to_ascii_lowercase().contains(&base_text) {
+            continue;
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(&format!(
+            "virtio_mmio.device=0x{MMIO_SLOT_SIZE:x}@0x{base:x}:{irq}"
+        ));
+    }
+    line
 }
 
 fn spawn_watchdog(ctl: VmControl, timeout: Duration) {
@@ -524,6 +619,35 @@ mod tests {
         let spec = aemu_core::InstanceSpec::default();
         let err = VmConfig::from_instance_spec(&spec).err().unwrap();
         assert_eq!(err.code(), "invalid_input");
+    }
+
+    #[test]
+    fn cmdline_appends_virtio_mmio_entries_for_attached_slots() {
+        let mut bus = MmioBus::new();
+        assert_eq!(effective_cmdline("console=ttyS0", &bus), "console=ttyS0");
+        bus.attach_console(CONSOLE_MMIO_SLOT, ConsoleDevice::new(16))
+            .unwrap();
+        assert_eq!(
+            effective_cmdline("console=ttyS0", &bus),
+            "console=ttyS0 virtio_mmio.device=0x1000@0xd0001000:6"
+        );
+        // A line that already names the slot base is left untouched.
+        let existing = "console=ttyS0 virtio_mmio.device=0x1000@0xd0001000:6";
+        assert_eq!(effective_cmdline(existing, &bus), existing);
+    }
+
+    #[test]
+    fn second_attach_to_the_same_slot_conflicts() {
+        let mut bus = MmioBus::new();
+        assert!(
+            bus.attach_console(CONSOLE_MMIO_SLOT, ConsoleDevice::new(16))
+                .is_ok()
+        );
+        let err = bus
+            .attach_console(CONSOLE_MMIO_SLOT, ConsoleDevice::new(16))
+            .err()
+            .unwrap();
+        assert_eq!(err.code(), "conflict");
     }
 
     #[test]
