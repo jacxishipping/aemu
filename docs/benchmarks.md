@@ -22,6 +22,25 @@ cargo build --release -p aemu-cli --bin aemu
 These are pure-CPU microbenchmarks of `aemu-graphics` and `aemu-input`; they
 say nothing about a device's rendering speed.
 
+## Software rasterizer (`aemu-graphics`)
+
+Measured on the same host (16 hardware threads, release build, CPU only) with
+`cargo run --release -p aemu-graphics --example bench` — 1280×720, 300 frames,
+5 triangles / 251,266 pixels per frame:
+
+| Configuration | Total | FPS | Throughput |
+|---|---:|---:|---:|
+| Sequential, perspective | 5.42 s | 55.4 | 13.9 Mpx/s |
+| Sequential, affine | 4.97 s | 60.4 | 15.2 Mpx/s |
+| Rayon parallel (16 threads), perspective | 8.01 s | 37.5 | 9.4 Mpx/s |
+| Rayon parallel (16 threads), affine | 5.71 s | 52.5 | 13.2 Mpx/s |
+
+PNG encode of a 1280×720 frame: 4.0–8.7 ms (295–303 KB); JPEG: 8.0–11.1 ms
+(~66 KB). For this light scene the parallel path is slower than sequential because
+per-draw scheduling dominates at five triangles per frame; parallelization pays off for
+single primitives above `PARALLEL_PIXEL_THRESHOLD` (16,384 pixels). A 640×360 × 120
+frame run measured 84–94 FPS parallel vs 216–247 FPS sequential.
+
 ## Native KVM boot
 
 | Measurement | Result |
