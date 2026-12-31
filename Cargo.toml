@@ -1,0 +1,53 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/aemu-core",
+    "crates/aemu-graphics",
+    "crates/aemu-input",
+    "crates/aemu-storage",
+    "crates/aemu-virtio",
+    "crates/aemu-vmm",
+    "crates/aemu-android",
+    "crates/aemu-compat",
+    "crates/aemu-runtime",
+    "crates/aemu-mcp",
+    "crates/aemu-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "Apache-2.0"
+repository = "https://github.com/aemu/aemu"
+
+[workspace.dependencies]
+anyhow = "1.0"
+async-trait = "0.1"
+base64 = "0.22"
+bytes = "1.10"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4.5", features = ["derive", "env"] }
+futures = "0.3"
+hex = "0.4"
+regex = "1.11"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+tempfile = "3.20"
+thiserror = "2.0"
+tokio = { version = "1.45", features = ["full"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
+uuid = { version = "1.16", features = ["v4", "serde"] }
+
+aemu-core = { path = "crates/aemu-core" }
+aemu-graphics = { path = "crates/aemu-graphics" }
+aemu-input = { path = "crates/aemu-input" }
+aemu-storage = { path = "crates/aemu-storage" }
+aemu-virtio = { path = "crates/aemu-virtio" }
+aemu-vmm = { path = "crates/aemu-vmm" }
+aemu-android = { path = "crates/aemu-android" }
+aemu-compat = { path = "crates/aemu-compat" }
+aemu-runtime = { path = "crates/aemu-runtime" }
+aemu-mcp = { path = "crates/aemu-mcp" }

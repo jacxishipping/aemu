@@ -1,0 +1,6 @@
+/target
+*.log
+*.img
+*.qcow2
+/artifacts
+/.superpowers
