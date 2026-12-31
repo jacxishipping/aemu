@@ -155,6 +155,8 @@ name = "aemu-virtio"
 version = "0.1.0"
 dependencies = [
  "aemu-core",
+ "aemu-graphics",
+ "aemu-input",
  "serde",
  "serde_json",
  "tempfile",

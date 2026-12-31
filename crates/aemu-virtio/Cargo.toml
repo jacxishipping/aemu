@@ -8,6 +8,8 @@ description = "Virtio split-queue, MMIO transport, block and console device prim
 
 [dependencies]
 aemu-core.workspace = true
+aemu-graphics.workspace = true
+aemu-input.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
