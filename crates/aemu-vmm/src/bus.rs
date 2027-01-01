@@ -17,8 +17,10 @@
 //! rejections are logged rather than terminating the guest.
 
 use crate::memory::GuestMemory;
+use crate::net::UserNetBackend;
 use aemu_core::{AemuError, Result};
 use aemu_virtio::mmio::{MMIO_CONFIG_OFFSET, MMIO_REGION_SIZE, VirtioDevice, VirtioMmio};
+use aemu_virtio::net::NetDevice;
 use aemu_virtio::{
     BlockDevice, ConsoleDevice, GpuDevice, GuestMem, InputDevice, MmioEvent, VirtQueue,
 };
@@ -81,6 +83,7 @@ pub enum MmioDevice {
     Console(VirtioMmio<ConsoleDevice>),
     Gpu(VirtioMmio<GpuDevice>),
     Input(VirtioMmio<InputDevice>),
+    Net(Box<VirtioMmio<NetDevice<UserNetBackend>>>),
 }
 
 impl std::fmt::Debug for MmioDevice {
@@ -110,6 +113,12 @@ impl std::fmt::Debug for MmioDevice {
                 transport.device().device_type(),
                 transport.status()
             ),
+            Self::Net(transport) => write!(
+                f,
+                "MmioDevice::Net(device_id={}, status={:#x})",
+                transport.device().device_type(),
+                transport.status()
+            ),
         }
     }
 }
@@ -131,6 +140,10 @@ impl MmioDevice {
         Self::Input(VirtioMmio::new(device))
     }
 
+    pub fn from_net(device: NetDevice<UserNetBackend>) -> Self {
+        Self::Net(Box::new(VirtioMmio::new(device)))
+    }
+
     /// Virtio device type id reported in the `DeviceID` register.
     pub fn device_type(&self) -> u32 {
         match self {
@@ -138,6 +151,7 @@ impl MmioDevice {
             Self::Console(t) => t.device().device_type(),
             Self::Gpu(t) => t.device().device_type(),
             Self::Input(t) => t.device().device_type(),
+            Self::Net(t) => t.device().device_type(),
         }
     }
 
@@ -181,6 +195,22 @@ impl MmioDevice {
         }
     }
 
+    /// The virtio-net device, if this slot holds one.
+    pub fn net(&self) -> Option<&NetDevice<UserNetBackend>> {
+        match self {
+            Self::Net(t) => Some(t.device()),
+            _ => None,
+        }
+    }
+
+    /// Mutable access to the virtio-net device on this slot.
+    pub fn net_mut(&mut self) -> Option<&mut NetDevice<UserNetBackend>> {
+        match self {
+            Self::Net(t) => Some(t.device_mut()),
+            _ => None,
+        }
+    }
+
     /// Pending host-to-guest interrupt bits (`InterruptStatus`).
     pub fn interrupt_status(&self) -> u32 {
         match self {
@@ -188,6 +218,7 @@ impl MmioDevice {
             Self::Console(t) => t.interrupt_status(),
             Self::Gpu(t) => t.interrupt_status(),
             Self::Input(t) => t.interrupt_status(),
+            Self::Net(t) => t.interrupt_status(),
         }
     }
 
@@ -198,6 +229,7 @@ impl MmioDevice {
             Self::Console(t) => t.write(REG_STATUS, &zero),
             Self::Gpu(t) => t.write(REG_STATUS, &zero),
             Self::Input(t) => t.write(REG_STATUS, &zero),
+            Self::Net(t) => t.write(REG_STATUS, &zero),
         };
         if let Err(err) = res {
             debug!(%err, "virtio-mmio reset rejected");
@@ -210,6 +242,7 @@ impl MmioDevice {
             Self::Console(t) => transport_read(t, offset, out),
             Self::Gpu(t) => transport_read(t, offset, out),
             Self::Input(t) => transport_read(t, offset, out),
+            Self::Net(t) => transport_read(t, offset, out),
         }
     }
 
@@ -219,6 +252,7 @@ impl MmioDevice {
             Self::Console(t) => write_console(t, offset, data, mem),
             Self::Gpu(t) => write_gpu(t, offset, data, mem),
             Self::Input(t) => write_input(t, offset, data, mem),
+            Self::Net(t) => write_net(t, offset, data, mem),
         }
     }
 }
@@ -341,6 +375,36 @@ fn write_input(
             // Event buffers stay queued until the host has input to give;
             // with no pending events there is nothing to complete or notify.
             if index == 0 && !transport.device().has_pending_events() {
+                return Ok(());
+            }
+            if let Some(queue) = transport.device_mut().queue_mut(index) {
+                adopt_geometry(queue, &geometry);
+            }
+            let processed = transport.device_mut().process_queue(index, mem)?;
+            if processed > 0 {
+                transport.raise_interrupt(aemu_virtio::mmio::INTERRUPT_QUEUE);
+            }
+            Ok(())
+        }
+    }
+}
+
+fn write_net(
+    transport: &mut VirtioMmio<NetDevice<UserNetBackend>>,
+    offset: u64,
+    data: &[u8],
+    mem: &impl GuestMem,
+) -> Result<()> {
+    match transport_write(transport, offset, data)? {
+        None | Some(MmioEvent::Reset) => Ok(()),
+        Some(MmioEvent::QueueNotify(index)) => {
+            let index = index as usize;
+            let Some(geometry) = transport.queue(index).cloned() else {
+                return Err(AemuError::InvalidInput(format!(
+                    "virtio-net has no queue {index}"
+                )));
+            };
+            if !geometry.ready || geometry.size == 0 {
                 return Ok(());
             }
             if let Some(queue) = transport.device_mut().queue_mut(index) {
@@ -486,6 +550,11 @@ impl MmioBus {
         self.attach(slot, MmioDevice::from_input(device))
     }
 
+    /// Attach a virtio-net device to `slot`.
+    pub fn attach_net(&mut self, slot: usize, device: NetDevice<UserNetBackend>) -> Result<()> {
+        self.attach(slot, MmioDevice::from_net(device))
+    }
+
     fn attach(&mut self, slot: usize, device: MmioDevice) -> Result<()> {
         let Some(entry) = self.slots.get_mut(slot) else {
             return Err(AemuError::InvalidInput(format!(
@@ -527,6 +596,16 @@ impl MmioBus {
     /// Mutable access to the virtio-input device on `slot`.
     pub fn input_mut(&mut self, slot: usize) -> Option<&mut InputDevice> {
         self.device_mut(slot).and_then(MmioDevice::input_mut)
+    }
+
+    /// The virtio-net device on `slot`, if that slot holds one.
+    pub fn net(&self, slot: usize) -> Option<&NetDevice<UserNetBackend>> {
+        self.device(slot).and_then(MmioDevice::net)
+    }
+
+    /// Mutable access to the virtio-net device on `slot`.
+    pub fn net_mut(&mut self, slot: usize) -> Option<&mut NetDevice<UserNetBackend>> {
+        self.device_mut(slot).and_then(MmioDevice::net_mut)
     }
 
     /// True when the slot holds a device.
@@ -1085,6 +1164,39 @@ mod tests {
         let status = read_reg(&mut bus, 0, 0x070);
         assert_eq!(status & 8, 0, "FEATURES_OK rejected without DRIVER");
     }
+    #[test]
+    fn net_slot_identifies_and_serves_config_space() {
+        let config = aemu_net::UserNetConfig::default();
+        let backend = UserNetBackend::new(config);
+        let mac = backend.mac();
+        let mut bus = MmioBus::new();
+        bus.attach_net(4, NetDevice::new(mac, 1500, backend))
+            .unwrap();
+        assert_eq!(bus.attached_slots(), vec![4]);
+        assert_eq!(
+            read_reg(&mut bus, 4, 0x008),
+            aemu_virtio::mmio::DEVICE_TYPE_NET
+        );
+        assert!(bus.net(4).is_some());
+        assert!(bus.net(0).is_none());
+        assert!(bus.gpu(4).is_none());
+        assert!(format!("{:?}", bus.device(4).unwrap()).contains("Net"));
+        // Config space offset 0x100 exposes the MAC address.
+        let mut mac_bytes = [0u8; 6];
+        bus.read(
+            base(4) + aemu_virtio::mmio::MMIO_CONFIG_OFFSET,
+            &mut mac_bytes,
+        );
+        assert_eq!(mac_bytes, mac.0);
+        // Second attach conflicts.
+        let backend = UserNetBackend::new(aemu_net::UserNetConfig::default());
+        let mac = backend.mac();
+        assert!(
+            bus.attach_net(4, NetDevice::new(mac, 1500, backend))
+                .is_err()
+        );
+    }
+
     #[test]
     fn gpu_and_input_slots_identify_and_expose_accessors() {
         let mut bus = MmioBus::new();

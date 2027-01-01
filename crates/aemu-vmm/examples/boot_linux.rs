@@ -2,7 +2,7 @@
 //!
 //! Usage:
 //!   cargo run -p aemu-vmm --example boot_linux -- [--disk PATH] [--console] \
-//!     [--gpu] [--input] [--no-acpi] <kernel-bzImage> [initrd|-] [memory_mb] \
+//!     [--gpu] [--input] [--net] [--net-forward HOST:GUEST] [--no-acpi] <kernel-bzImage> [initrd|-] [memory_mb] \
 //!     [timeout_ms] [cmdline...]
 //!
 //! `--disk PATH` attaches a raw disk image as a virtio-blk device on MMIO
@@ -23,7 +23,7 @@ use std::time::Duration;
 
 fn usage() -> ! {
     eprintln!(
-        "usage: boot_linux [--disk PATH] [--console] [--gpu] [--input] [--no-acpi] <kernel-bzImage> [initrd|-] [memory_mb] [timeout_ms] [cmdline...]"
+        "usage: boot_linux [--disk PATH] [--console] [--gpu] [--input] [--net] [--net-forward HOST:GUEST] [--no-acpi] <kernel-bzImage> [initrd|-] [memory_mb] [timeout_ms] [cmdline...]"
     );
     std::process::exit(2);
 }
@@ -34,6 +34,8 @@ fn main() {
     let mut console = false;
     let mut gpu = false;
     let mut input = false;
+    let mut net = false;
+    let mut forwards: Vec<aemu_vmm::PortForwardConfig> = Vec::new();
     let mut acpi = true;
     while let Some(flag) = raw.first() {
         match flag.as_str() {
@@ -54,6 +56,25 @@ fn main() {
             }
             "--input" => {
                 input = true;
+                raw.remove(0);
+            }
+            "--net" => {
+                net = true;
+                raw.remove(0);
+            }
+            "--net-forward" => {
+                if raw.len() < 2 {
+                    usage();
+                }
+                let value = raw.remove(1);
+                let (host, guest) = value
+                    .split_once(':')
+                    .and_then(|(h, g)| Some((h.parse().ok()?, g.parse().ok()?)))
+                    .unwrap_or_else(|| usage());
+                forwards.push(aemu_vmm::PortForwardConfig {
+                    host_port: host,
+                    guest_port: guest,
+                });
                 raw.remove(0);
             }
             "--no-acpi" => {
@@ -95,6 +116,10 @@ fn main() {
         virtio_console: console,
         virtio_gpu: gpu,
         virtio_input: input,
+        virtio_net: net.then(|| aemu_vmm::NetConfig {
+            forwards,
+            ..aemu_vmm::NetConfig::default()
+        }),
         acpi,
         ..VmConfig::default()
     };
@@ -109,17 +134,19 @@ fn main() {
     eprintln!("info: {:?}", vm.info());
     let vm_has_gpu = vm.bus().gpu(aemu_vmm::GPU_MMIO_SLOT).is_some();
     let vm_has_input = vm.bus().input(aemu_vmm::INPUT_MMIO_SLOT).is_some();
+    let vm_has_net = vm.bus().net(aemu_vmm::NET_MMIO_SLOT).is_some();
 
     match vm.boot(Duration::from_millis(timeout_ms)) {
         Ok(outcome) => {
             print!("{}", outcome.serial);
             eprintln!(
-                "summary: elapsed_ms={} serial_bytes={} exit={:?} virtio_gpu={} virtio_input={}",
+                "summary: elapsed_ms={} serial_bytes={} exit={:?} virtio_gpu={} virtio_input={} virtio_net={}",
                 outcome.elapsed_ms,
                 outcome.serial_bytes,
                 outcome.exit_reason,
                 vm_has_gpu,
-                vm_has_input
+                vm_has_input,
+                vm_has_net
             );
             if !outcome.virtio_console.is_empty() {
                 eprintln!("--- virtio-console ---\n{}", outcome.virtio_console);

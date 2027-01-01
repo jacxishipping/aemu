@@ -191,6 +191,7 @@ version = "0.1.0"
 dependencies = [
  "aemu-core",
  "aemu-fw",
+ "aemu-net",
  "aemu-virtio",
  "kvm-bindings",
  "kvm-ioctls",

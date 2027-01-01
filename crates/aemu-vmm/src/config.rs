@@ -1,5 +1,6 @@
 use aemu_core::{AemuError, BackendKind, GpuMode, InstanceSpec, Result};
 use serde::{Deserialize, Serialize};
+use std::net::Ipv4Addr;
 use std::path::PathBuf;
 
 /// Default command line for a headless Linux bring-up guest.
@@ -37,6 +38,9 @@ pub struct VmConfig {
     /// Expose a virtio-input touchscreen (720x1280 coordinate space) on MMIO
     /// slot 3.
     pub virtio_input: bool,
+    /// Expose a virtio-net device backed by the user-mode network on MMIO
+    /// slot 4. `None` (default) leaves the slot empty.
+    pub virtio_net: Option<NetConfig>,
     /// Load ACPI discovery tables (RSDP/XSDT/RSDT/FADT/MADT/DSDT) into the
     /// FSEG and pass the RSDP address to the kernel. When enabled, Linux
     /// discovers the virtio-mmio slots through ACPI (`LNRO0005` nodes with an
@@ -58,6 +62,7 @@ impl Default for VmConfig {
             virtio_console: false,
             virtio_gpu: false,
             virtio_input: false,
+            virtio_net: None,
             acpi: true,
         }
     }
@@ -86,6 +91,7 @@ impl VmConfig {
             // not booted by this VMM so leave both off.
             virtio_gpu: native && matches!(spec.gpu, GpuMode::Software | GpuMode::Auto),
             virtio_input: native,
+            virtio_net: native.then(NetConfig::default),
             ..Self::default()
         })
     }
@@ -133,6 +139,66 @@ impl VmConfig {
     }
 }
 
+/// User-mode network configuration for the native virtio-net device.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NetConfig {
+    /// IPv4 address handed to the guest via DHCP (default `10.0.2.15`).
+    pub guest_ip: Ipv4Addr,
+    /// Virtual gateway / DHCP server address (default `10.0.2.2`).
+    pub gateway_ip: Ipv4Addr,
+    /// Virtual DNS resolver address (default `10.0.2.3`).
+    pub dns_ip: Ipv4Addr,
+    /// Subnet prefix length advertised via DHCP (default 24).
+    pub prefix_len: u8,
+    /// Ethernet MTU (default 1500).
+    pub mtu: u16,
+    /// TCP port forwards: host loopback port -> guest service port.
+    pub forwards: Vec<PortForwardConfig>,
+}
+
+/// One TCP port forward for the user-mode network.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PortForwardConfig {
+    /// Port on the host loopback interface (127.0.0.1) the relay dials.
+    pub host_port: u16,
+    /// Port the guest connects to on the virtual guest address.
+    pub guest_port: u16,
+}
+
+impl Default for NetConfig {
+    fn default() -> Self {
+        Self {
+            guest_ip: Ipv4Addr::new(10, 0, 2, 15),
+            gateway_ip: Ipv4Addr::new(10, 0, 2, 2),
+            dns_ip: Ipv4Addr::new(10, 0, 2, 3),
+            prefix_len: 24,
+            mtu: 1500,
+            forwards: Vec::new(),
+        }
+    }
+}
+
+impl From<NetConfig> for aemu_net::UserNetConfig {
+    fn from(config: NetConfig) -> Self {
+        Self {
+            guest_ip: config.guest_ip,
+            gateway_ip: config.gateway_ip,
+            dns_ip: config.dns_ip,
+            prefix_len: config.prefix_len,
+            mtu: usize::from(config.mtu),
+            forwards: config
+                .forwards
+                .into_iter()
+                .map(|f| aemu_net::PortForward {
+                    host_port: f.host_port,
+                    guest_port: f.guest_port,
+                })
+                .collect(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -160,6 +226,7 @@ mod tests {
             let config = VmConfig::from_instance_spec(&native_spec(gpu)).unwrap();
             assert!(config.virtio_gpu, "{gpu:?}");
             assert!(config.virtio_input, "{gpu:?}");
+            assert!(config.virtio_net.is_some(), "{gpu:?}");
             assert!(!config.virtio_console, "console stays opt-in");
         }
     }
@@ -178,5 +245,27 @@ mod tests {
         let config = VmConfig::from_instance_spec(&spec).unwrap();
         assert!(!config.virtio_gpu);
         assert!(!config.virtio_input);
+        assert!(config.virtio_net.is_none());
+    }
+
+    #[test]
+    fn net_config_maps_to_user_net_config() {
+        let config = NetConfig {
+            forwards: vec![PortForwardConfig {
+                host_port: 15555,
+                guest_port: 5555,
+            }],
+            ..NetConfig::default()
+        };
+        let user: aemu_net::UserNetConfig = config.into();
+        assert_eq!(user.guest_ip, std::net::Ipv4Addr::new(10, 0, 2, 15));
+        assert_eq!(user.mtu, 1500);
+        assert_eq!(
+            user.forwards,
+            vec![aemu_net::PortForward {
+                host_port: 15555,
+                guest_port: 5555
+            }]
+        );
     }
 }

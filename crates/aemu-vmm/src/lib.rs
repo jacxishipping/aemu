@@ -14,6 +14,7 @@ pub mod config;
 mod error;
 pub mod loader;
 pub mod memory;
+pub mod net;
 pub mod uart;
 pub mod vm;
 
@@ -21,12 +22,12 @@ pub use bus::{
     MMIO_BUS_BASE, MMIO_IRQS, MMIO_MAX_SLOTS, MMIO_SLOT_SIZE, MemoryGuestMem, MmioBus, MmioDevice,
     slot_base, slot_irq,
 };
-pub use config::{DEFAULT_CMDLINE, VmConfig};
+pub use config::{DEFAULT_CMDLINE, NetConfig, PortForwardConfig, VmConfig};
 pub use loader::BootImage;
 pub use uart::{SerialOutput, Uart16550};
 pub use vm::{
     BootOutcome, CONSOLE_MMIO_SLOT, DISPLAY_HEIGHT, DISPLAY_WIDTH, GPU_MMIO_SLOT, INPUT_MMIO_SLOT,
-    NativeVm, NativeVmInfo, VmControl, VmExitReason,
+    NET_MMIO_SLOT, NativeVm, NativeVmInfo, VmControl, VmExitReason,
 };
 
 /// Architectural facts reported by the native backend.

@@ -4,9 +4,11 @@ use crate::config::VmConfig;
 use crate::error::{kvm_error, kvm_setup_error};
 use crate::loader::{BootImage, load_guest};
 use crate::memory::{GuestMemory, host_base_address, map_guest_memory};
+use crate::net::UserNetBackend;
 use crate::uart::{SerialOutput, UART_BASE, UART_IRQ, UART_LEN, Uart16550};
 use aemu_core::{AemuError, Result};
 use aemu_fw::{Firmware, FirmwareConfig};
+use aemu_virtio::net::NetDevice;
 use aemu_virtio::{BlockDevice, ConsoleDevice, FileDisk, GpuDevice, InputDevice};
 use kvm_bindings::{
     KVM_MAX_CPUID_ENTRIES, KVM_PIT_SPEAKER_DUMMY, kvm_pit_config, kvm_userspace_memory_region,
@@ -36,12 +38,16 @@ pub const CONSOLE_MMIO_SLOT: usize = 1;
 pub const GPU_MMIO_SLOT: usize = 2;
 /// MMIO slot carrying the optional virtio-input device.
 pub const INPUT_MMIO_SLOT: usize = 3;
+/// MMIO slot carrying the optional virtio-net device.
+pub const NET_MMIO_SLOT: usize = 4;
 /// Scanout width/height of the native virtio-gpu and virtio-input devices.
 pub const DISPLAY_WIDTH: u32 = 720;
 /// Scanout height of the native virtio-gpu and virtio-input devices.
 pub const DISPLAY_HEIGHT: u32 = 1280;
 /// Retained virtio-console output, in bytes.
 const VIRTIO_CONSOLE_CAPTURE_LIMIT: usize = 1024 * 1024;
+/// MTU advertised by the native virtio-net device.
+const NET_DEVICE_MTU: u16 = 1500;
 
 /// Why the vCPU loop stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -219,6 +225,13 @@ impl NativeVm {
             let input = InputDevice::new(DISPLAY_WIDTH, DISPLAY_HEIGHT)?;
             bus.attach_input(INPUT_MMIO_SLOT, input)?;
         }
+        if let Some(net_config) = config.virtio_net.clone() {
+            let backend = UserNetBackend::new(net_config.into());
+            let mac = backend.mac();
+            let mtu = NET_DEVICE_MTU;
+            let net = NetDevice::new(mac, mtu, backend);
+            bus.attach_net(NET_MMIO_SLOT, net)?;
+        }
         // With ACPI the DSDT describes every attached virtio-mmio slot, so the
         // legacy `virtio_mmio.device=` command line hints are not appended
         // (they would register duplicate platform devices for the same slot).
@@ -381,6 +394,16 @@ impl NativeVm {
     /// injection (`queue_key`, `queue_pointer`, `queue_tap`, ...).
     pub fn input_device_mut(&mut self) -> Option<&mut InputDevice> {
         self.bus.input_mut(INPUT_MMIO_SLOT)
+    }
+
+    /// The attached virtio-net device, if configured.
+    pub fn net_device(&self) -> Option<&NetDevice<UserNetBackend>> {
+        self.bus.net(NET_MMIO_SLOT)
+    }
+
+    /// Mutable access to the attached virtio-net device.
+    pub fn net_device_mut(&mut self) -> Option<&mut NetDevice<UserNetBackend>> {
+        self.bus.net_mut(NET_MMIO_SLOT)
     }
 
     /// The ACPI tables installed in guest memory, when ACPI is enabled.
@@ -803,6 +826,7 @@ mod tests {
         assert_eq!(bus.attached_slots(), vec![GPU_MMIO_SLOT, INPUT_MMIO_SLOT]);
         assert_eq!(GPU_MMIO_SLOT, 2);
         assert_eq!(INPUT_MMIO_SLOT, 3);
+        assert_eq!(NET_MMIO_SLOT, 4);
         let firmware = build_firmware(&bus, true).unwrap().unwrap();
         let devices = aemu_fw::dsdt::parse_devices(firmware.table(b"DSDT").unwrap()).unwrap();
         assert_eq!(devices.len(), 2);
