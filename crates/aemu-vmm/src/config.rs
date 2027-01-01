@@ -1,4 +1,4 @@
-use aemu_core::{AemuError, InstanceSpec, Result};
+use aemu_core::{AemuError, BackendKind, GpuMode, InstanceSpec, Result};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -31,6 +31,12 @@ pub struct VmConfig {
     /// Expose a virtio-console device (port 0, plus the control queue) on
     /// MMIO slot 1.
     pub virtio_console: bool,
+    /// Expose a virtio-gpu 2D device (scanout 0, 720x1280 default) on MMIO
+    /// slot 2.
+    pub virtio_gpu: bool,
+    /// Expose a virtio-input touchscreen (720x1280 coordinate space) on MMIO
+    /// slot 3.
+    pub virtio_input: bool,
     /// Load ACPI discovery tables (RSDP/XSDT/RSDT/FADT/MADT/DSDT) into the
     /// FSEG and pass the RSDP address to the kernel. When enabled, Linux
     /// discovers the virtio-mmio slots through ACPI (`LNRO0005` nodes with an
@@ -50,6 +56,8 @@ impl Default for VmConfig {
             serial_capture_limit: 4 * 1024 * 1024,
             virtio_blk: None,
             virtio_console: false,
+            virtio_gpu: false,
+            virtio_input: false,
             acpi: true,
         }
     }
@@ -63,6 +71,7 @@ impl VmConfig {
                 "native backend requires `kernel` (an x86_64 bzImage path)".to_string(),
             )
         })?;
+        let native = spec.backend == BackendKind::Native;
         Ok(Self {
             memory_mb: spec.memory_mb,
             cpus: spec.cpus.max(1),
@@ -72,6 +81,11 @@ impl VmConfig {
                 .kernel_cmdline
                 .clone()
                 .unwrap_or_else(|| DEFAULT_CMDLINE.to_string()),
+            // Native guests get the 2D software scanout (GPU modes that can
+            // fall back to software) plus a touchscreen; AVD instances are
+            // not booted by this VMM so leave both off.
+            virtio_gpu: native && matches!(spec.gpu, GpuMode::Software | GpuMode::Auto),
+            virtio_input: native,
             ..Self::default()
         })
     }
@@ -116,5 +130,53 @@ impl VmConfig {
             ));
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn native_spec(gpu: GpuMode) -> InstanceSpec {
+        InstanceSpec {
+            backend: BackendKind::Native,
+            kernel: Some(PathBuf::from("/tmp/bzImage")),
+            gpu,
+            ..InstanceSpec::default()
+        }
+    }
+
+    #[test]
+    fn defaults_disable_gpu_and_input() {
+        let config = VmConfig::default();
+        assert!(!config.virtio_gpu);
+        assert!(!config.virtio_input);
+        assert!(!config.virtio_console);
+    }
+
+    #[test]
+    fn native_software_spec_enables_gpu_and_input() {
+        for gpu in [GpuMode::Software, GpuMode::Auto] {
+            let config = VmConfig::from_instance_spec(&native_spec(gpu)).unwrap();
+            assert!(config.virtio_gpu, "{gpu:?}");
+            assert!(config.virtio_input, "{gpu:?}");
+            assert!(!config.virtio_console, "console stays opt-in");
+        }
+    }
+
+    #[test]
+    fn native_host_spec_leaves_gpu_off_but_keeps_input() {
+        let config = VmConfig::from_instance_spec(&native_spec(GpuMode::Host)).unwrap();
+        assert!(!config.virtio_gpu);
+        assert!(config.virtio_input);
+    }
+
+    #[test]
+    fn non_native_spec_leaves_gpu_and_input_off() {
+        let mut spec = native_spec(GpuMode::Software);
+        spec.backend = BackendKind::AndroidAvd;
+        let config = VmConfig::from_instance_spec(&spec).unwrap();
+        assert!(!config.virtio_gpu);
+        assert!(!config.virtio_input);
     }
 }

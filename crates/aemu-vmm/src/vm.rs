@@ -7,7 +7,7 @@ use crate::memory::{GuestMemory, host_base_address, map_guest_memory};
 use crate::uart::{SerialOutput, UART_BASE, UART_IRQ, UART_LEN, Uart16550};
 use aemu_core::{AemuError, Result};
 use aemu_fw::{Firmware, FirmwareConfig};
-use aemu_virtio::{BlockDevice, ConsoleDevice, FileDisk};
+use aemu_virtio::{BlockDevice, ConsoleDevice, FileDisk, GpuDevice, InputDevice};
 use kvm_bindings::{
     KVM_MAX_CPUID_ENTRIES, KVM_PIT_SPEAKER_DUMMY, kvm_pit_config, kvm_userspace_memory_region,
 };
@@ -32,6 +32,14 @@ const QEMU_DEBUG_POWEROFF_VALUE: u8 = 0x34;
 pub const BLOCK_MMIO_SLOT: usize = 0;
 /// MMIO slot carrying the optional virtio-console device.
 pub const CONSOLE_MMIO_SLOT: usize = 1;
+/// MMIO slot carrying the optional virtio-gpu device.
+pub const GPU_MMIO_SLOT: usize = 2;
+/// MMIO slot carrying the optional virtio-input device.
+pub const INPUT_MMIO_SLOT: usize = 3;
+/// Scanout width/height of the native virtio-gpu and virtio-input devices.
+pub const DISPLAY_WIDTH: u32 = 720;
+/// Scanout height of the native virtio-gpu and virtio-input devices.
+pub const DISPLAY_HEIGHT: u32 = 1280;
 /// Retained virtio-console output, in bytes.
 const VIRTIO_CONSOLE_CAPTURE_LIMIT: usize = 1024 * 1024;
 
@@ -203,6 +211,14 @@ impl NativeVm {
             let console = ConsoleDevice::new(VIRTIO_CONSOLE_CAPTURE_LIMIT);
             bus.attach_console(CONSOLE_MMIO_SLOT, console)?;
         }
+        if config.virtio_gpu {
+            let gpu = GpuDevice::new(DISPLAY_WIDTH, DISPLAY_HEIGHT)?;
+            bus.attach_gpu(GPU_MMIO_SLOT, gpu)?;
+        }
+        if config.virtio_input {
+            let input = InputDevice::new(DISPLAY_WIDTH, DISPLAY_HEIGHT)?;
+            bus.attach_input(INPUT_MMIO_SLOT, input)?;
+        }
         // With ACPI the DSDT describes every attached virtio-mmio slot, so the
         // legacy `virtio_mmio.device=` command line hints are not appended
         // (they would register duplicate platform devices for the same slot).
@@ -337,6 +353,34 @@ impl NativeVm {
     /// Attached virtio-mmio devices, for diagnostics and tests.
     pub fn bus(&self) -> &MmioBus {
         &self.bus
+    }
+
+    /// Mutable access to the platform MMIO bus (queue input, inject events).
+    pub fn bus_mut(&mut self) -> &mut MmioBus {
+        &mut self.bus
+    }
+
+    /// Snapshot of scanout 0 as `(width, height, RGBA8888 pixels)`.
+    ///
+    /// Returns `None` when no virtio-gpu is attached or the guest has not yet
+    /// bound and flushed a scanout resource.
+    pub fn screenshot_rgba(&self) -> Option<(u32, u32, Vec<u8>)> {
+        let fb = self
+            .bus
+            .gpu(GPU_MMIO_SLOT)
+            .and_then(GpuDevice::framebuffer)?;
+        Some((fb.width(), fb.height(), fb.as_rgba().to_vec()))
+    }
+
+    /// The attached virtio-input device, if configured.
+    pub fn input_device(&self) -> Option<&InputDevice> {
+        self.bus.input(INPUT_MMIO_SLOT)
+    }
+
+    /// Mutable access to the attached virtio-input device for host input
+    /// injection (`queue_key`, `queue_pointer`, `queue_tap`, ...).
+    pub fn input_device_mut(&mut self) -> Option<&mut InputDevice> {
+        self.bus.input_mut(INPUT_MMIO_SLOT)
     }
 
     /// The ACPI tables installed in guest memory, when ACPI is enabled.
@@ -747,6 +791,29 @@ mod tests {
         assert_eq!(devices[0].size, MMIO_SLOT_SIZE as u32);
         assert_eq!(devices[0].irq, slot_irq(CONSOLE_MMIO_SLOT).unwrap());
         assert_eq!(devices[0].hid, aemu_fw::VIRTIO_MMIO_HID);
+    }
+
+    #[test]
+    fn firmware_tables_describe_gpu_and_input_slots() {
+        let mut bus = MmioBus::new();
+        bus.attach_gpu(GPU_MMIO_SLOT, GpuDevice::new(720, 1280).unwrap())
+            .unwrap();
+        bus.attach_input(INPUT_MMIO_SLOT, InputDevice::new(720, 1280).unwrap())
+            .unwrap();
+        assert_eq!(bus.attached_slots(), vec![GPU_MMIO_SLOT, INPUT_MMIO_SLOT]);
+        assert_eq!(GPU_MMIO_SLOT, 2);
+        assert_eq!(INPUT_MMIO_SLOT, 3);
+        let firmware = build_firmware(&bus, true).unwrap().unwrap();
+        let devices = aemu_fw::dsdt::parse_devices(firmware.table(b"DSDT").unwrap()).unwrap();
+        assert_eq!(devices.len(), 2);
+        assert_eq!(u64::from(devices[0].base), slot_base(2).unwrap());
+        assert_eq!(devices[0].irq, slot_irq(2).unwrap());
+        assert_eq!(u64::from(devices[1].base), slot_base(3).unwrap());
+        assert_eq!(devices[1].irq, slot_irq(3).unwrap());
+        // Legacy command-line hints use the same slots when ACPI is off.
+        let line = effective_cmdline("console=ttyS0", &bus, false);
+        assert!(line.contains("0x1000@0xd0002000:7"));
+        assert!(line.contains("0x1000@0xd0003000:10"));
     }
 
     #[test]

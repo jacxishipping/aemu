@@ -19,7 +19,9 @@
 use crate::memory::GuestMemory;
 use aemu_core::{AemuError, Result};
 use aemu_virtio::mmio::{MMIO_CONFIG_OFFSET, MMIO_REGION_SIZE, VirtioDevice, VirtioMmio};
-use aemu_virtio::{BlockDevice, ConsoleDevice, GuestMem, MmioEvent, VirtQueue};
+use aemu_virtio::{
+    BlockDevice, ConsoleDevice, GpuDevice, GuestMem, InputDevice, MmioEvent, VirtQueue,
+};
 use tracing::debug;
 use vm_memory::{Bytes, GuestAddress};
 
@@ -77,6 +79,8 @@ impl GuestMem for MemoryGuestMem<'_> {
 pub enum MmioDevice {
     Block(VirtioMmio<BlockDevice>),
     Console(VirtioMmio<ConsoleDevice>),
+    Gpu(VirtioMmio<GpuDevice>),
+    Input(VirtioMmio<InputDevice>),
 }
 
 impl std::fmt::Debug for MmioDevice {
@@ -94,6 +98,18 @@ impl std::fmt::Debug for MmioDevice {
                 transport.device().device_type(),
                 transport.status()
             ),
+            Self::Gpu(transport) => write!(
+                f,
+                "MmioDevice::Gpu(device_id={}, status={:#x})",
+                transport.device().device_type(),
+                transport.status()
+            ),
+            Self::Input(transport) => write!(
+                f,
+                "MmioDevice::Input(device_id={}, status={:#x})",
+                transport.device().device_type(),
+                transport.status()
+            ),
         }
     }
 }
@@ -107,11 +123,21 @@ impl MmioDevice {
         Self::Console(VirtioMmio::new(device))
     }
 
+    pub fn from_gpu(device: GpuDevice) -> Self {
+        Self::Gpu(VirtioMmio::new(device))
+    }
+
+    pub fn from_input(device: InputDevice) -> Self {
+        Self::Input(VirtioMmio::new(device))
+    }
+
     /// Virtio device type id reported in the `DeviceID` register.
     pub fn device_type(&self) -> u32 {
         match self {
             Self::Block(t) => t.device().device_type(),
             Self::Console(t) => t.device().device_type(),
+            Self::Gpu(t) => t.device().device_type(),
+            Self::Input(t) => t.device().device_type(),
         }
     }
 
@@ -119,7 +145,39 @@ impl MmioDevice {
     pub fn console(&self) -> Option<&ConsoleDevice> {
         match self {
             Self::Console(t) => Some(t.device()),
-            Self::Block(_) => None,
+            _ => None,
+        }
+    }
+
+    /// The virtio-gpu device, if this slot holds one.
+    pub fn gpu(&self) -> Option<&GpuDevice> {
+        match self {
+            Self::Gpu(t) => Some(t.device()),
+            _ => None,
+        }
+    }
+
+    /// Mutable access to the virtio-gpu device on this slot.
+    pub fn gpu_mut(&mut self) -> Option<&mut GpuDevice> {
+        match self {
+            Self::Gpu(t) => Some(t.device_mut()),
+            _ => None,
+        }
+    }
+
+    /// The virtio-input device, if this slot holds one.
+    pub fn input(&self) -> Option<&InputDevice> {
+        match self {
+            Self::Input(t) => Some(t.device()),
+            _ => None,
+        }
+    }
+
+    /// Mutable access to the virtio-input device on this slot.
+    pub fn input_mut(&mut self) -> Option<&mut InputDevice> {
+        match self {
+            Self::Input(t) => Some(t.device_mut()),
+            _ => None,
         }
     }
 
@@ -128,6 +186,8 @@ impl MmioDevice {
         match self {
             Self::Block(t) => t.interrupt_status(),
             Self::Console(t) => t.interrupt_status(),
+            Self::Gpu(t) => t.interrupt_status(),
+            Self::Input(t) => t.interrupt_status(),
         }
     }
 
@@ -136,6 +196,8 @@ impl MmioDevice {
         let res = match self {
             Self::Block(t) => t.write(REG_STATUS, &zero),
             Self::Console(t) => t.write(REG_STATUS, &zero),
+            Self::Gpu(t) => t.write(REG_STATUS, &zero),
+            Self::Input(t) => t.write(REG_STATUS, &zero),
         };
         if let Err(err) = res {
             debug!(%err, "virtio-mmio reset rejected");
@@ -146,6 +208,8 @@ impl MmioDevice {
         match self {
             Self::Block(t) => transport_read(t, offset, out),
             Self::Console(t) => transport_read(t, offset, out),
+            Self::Gpu(t) => transport_read(t, offset, out),
+            Self::Input(t) => transport_read(t, offset, out),
         }
     }
 
@@ -153,6 +217,8 @@ impl MmioDevice {
         match self {
             Self::Block(t) => write_block(t, offset, data, mem),
             Self::Console(t) => write_console(t, offset, data, mem),
+            Self::Gpu(t) => write_gpu(t, offset, data, mem),
+            Self::Input(t) => write_input(t, offset, data, mem),
         }
     }
 }
@@ -210,6 +276,71 @@ fn write_console(
             // Receive buffers stay queued until the host has input to give;
             // bouncing them back empty would only make the driver spin.
             if index == 0 && transport.device().pending_input_bytes() == 0 {
+                return Ok(());
+            }
+            if let Some(queue) = transport.device_mut().queue_mut(index) {
+                adopt_geometry(queue, &geometry);
+            }
+            let processed = transport.device_mut().process_queue(index, mem)?;
+            if processed > 0 {
+                transport.raise_interrupt(aemu_virtio::mmio::INTERRUPT_QUEUE);
+            }
+            Ok(())
+        }
+    }
+}
+
+fn write_gpu(
+    transport: &mut VirtioMmio<GpuDevice>,
+    offset: u64,
+    data: &[u8],
+    mem: &impl GuestMem,
+) -> Result<()> {
+    match transport_write(transport, offset, data)? {
+        None | Some(MmioEvent::Reset) => Ok(()),
+        Some(MmioEvent::QueueNotify(index)) => {
+            let index = index as usize;
+            let Some(geometry) = transport.queue(index).cloned() else {
+                return Err(AemuError::InvalidInput(format!(
+                    "virtio-gpu has no queue {index}"
+                )));
+            };
+            if !geometry.ready || geometry.size == 0 {
+                return Ok(());
+            }
+            if let Some(queue) = transport.device_mut().queue_mut(index) {
+                adopt_geometry(queue, &geometry);
+            }
+            let processed = transport.device_mut().process_queue(index, mem)?;
+            if processed > 0 {
+                transport.raise_interrupt(aemu_virtio::mmio::INTERRUPT_QUEUE);
+            }
+            Ok(())
+        }
+    }
+}
+
+fn write_input(
+    transport: &mut VirtioMmio<InputDevice>,
+    offset: u64,
+    data: &[u8],
+    mem: &impl GuestMem,
+) -> Result<()> {
+    match transport_write(transport, offset, data)? {
+        None | Some(MmioEvent::Reset) => Ok(()),
+        Some(MmioEvent::QueueNotify(index)) => {
+            let index = index as usize;
+            let Some(geometry) = transport.queue(index).cloned() else {
+                return Err(AemuError::InvalidInput(format!(
+                    "virtio-input has no queue {index}"
+                )));
+            };
+            if !geometry.ready || geometry.size == 0 {
+                return Ok(());
+            }
+            // Event buffers stay queued until the host has input to give;
+            // with no pending events there is nothing to complete or notify.
+            if index == 0 && !transport.device().has_pending_events() {
                 return Ok(());
             }
             if let Some(queue) = transport.device_mut().queue_mut(index) {
@@ -345,6 +476,16 @@ impl MmioBus {
         self.attach(slot, MmioDevice::from_console(device))
     }
 
+    /// Attach a virtio-gpu device to `slot`.
+    pub fn attach_gpu(&mut self, slot: usize, device: GpuDevice) -> Result<()> {
+        self.attach(slot, MmioDevice::from_gpu(device))
+    }
+
+    /// Attach a virtio-input device to `slot`.
+    pub fn attach_input(&mut self, slot: usize, device: InputDevice) -> Result<()> {
+        self.attach(slot, MmioDevice::from_input(device))
+    }
+
     fn attach(&mut self, slot: usize, device: MmioDevice) -> Result<()> {
         let Some(entry) = self.slots.get_mut(slot) else {
             return Err(AemuError::InvalidInput(format!(
@@ -366,6 +507,26 @@ impl MmioBus {
 
     pub fn device_mut(&mut self, slot: usize) -> Option<&mut MmioDevice> {
         self.slots.get_mut(slot).and_then(|entry| entry.as_mut())
+    }
+
+    /// The virtio-gpu device on `slot`, if that slot holds one.
+    pub fn gpu(&self, slot: usize) -> Option<&GpuDevice> {
+        self.device(slot).and_then(MmioDevice::gpu)
+    }
+
+    /// Mutable access to the virtio-gpu device on `slot`.
+    pub fn gpu_mut(&mut self, slot: usize) -> Option<&mut GpuDevice> {
+        self.device_mut(slot).and_then(MmioDevice::gpu_mut)
+    }
+
+    /// The virtio-input device on `slot`, if that slot holds one.
+    pub fn input(&self, slot: usize) -> Option<&InputDevice> {
+        self.device(slot).and_then(MmioDevice::input)
+    }
+
+    /// Mutable access to the virtio-input device on `slot`.
+    pub fn input_mut(&mut self, slot: usize) -> Option<&mut InputDevice> {
+        self.device_mut(slot).and_then(MmioDevice::input_mut)
     }
 
     /// True when the slot holds a device.
@@ -473,9 +634,10 @@ mod tests {
     use aemu_virtio::block::{
         BlockIoLayout, DiskBackend, MemoryDisk, VIRTIO_BLK_S_OK, VIRTIO_BLK_T_IN,
     };
+    use aemu_virtio::gpu::{GPU_CMD_GET_DISPLAY_INFO, GPU_RESP_OK_DISPLAY_INFO};
     use aemu_virtio::mmio::{
-        DEVICE_TYPE_BLOCK, DEVICE_TYPE_CONSOLE, INTERRUPT_QUEUE, VIRTIO_MMIO_MAGIC,
-        VIRTIO_MMIO_VERSION, VIRTIO_VENDOR_ID,
+        DEVICE_TYPE_BLOCK, DEVICE_TYPE_CONSOLE, DEVICE_TYPE_GPU, DEVICE_TYPE_INPUT,
+        INTERRUPT_QUEUE, VIRTIO_MMIO_MAGIC, VIRTIO_MMIO_VERSION, VIRTIO_VENDOR_ID,
     };
     use aemu_virtio::queue::{
         Descriptor, SharedMem, VIRTQ_DESC_F_NEXT, VIRTQ_DESC_F_WRITE, write_descriptor,
@@ -922,5 +1084,147 @@ mod tests {
         write_reg(&mut bus, 0, 0x070, 9, &mem); // ACKNOWLEDGE | FEATURES_OK
         let status = read_reg(&mut bus, 0, 0x070);
         assert_eq!(status & 8, 0, "FEATURES_OK rejected without DRIVER");
+    }
+    #[test]
+    fn gpu_and_input_slots_identify_and_expose_accessors() {
+        let mut bus = MmioBus::new();
+        bus.attach_gpu(2, GpuDevice::new(720, 1280).unwrap())
+            .unwrap();
+        bus.attach_input(3, InputDevice::new(720, 1280).unwrap())
+            .unwrap();
+        assert_eq!(bus.attached_slots(), vec![2, 3]);
+        // Device type register (0x008) reads the virtio device ids.
+        assert_eq!(read_reg(&mut bus, 2, 0x008), DEVICE_TYPE_GPU);
+        assert_eq!(read_reg(&mut bus, 3, 0x008), DEVICE_TYPE_INPUT);
+        assert_eq!(
+            bus.device(2).unwrap().device_type(),
+            DEVICE_TYPE_GPU,
+            "device() covers Gpu"
+        );
+        assert_eq!(
+            bus.device(3).unwrap().device_type(),
+            DEVICE_TYPE_INPUT,
+            "device() covers Input"
+        );
+        // Typed accessors only match the right device kind.
+        assert!(bus.gpu(2).is_some());
+        assert!(bus.input(2).is_none());
+        assert!(bus.input(3).is_some());
+        assert!(bus.gpu(3).is_none());
+        assert!(bus.gpu(0).is_none());
+        // Mutable accessors reach the same device the transport drives.
+        assert!(bus.gpu_mut(2).unwrap().queue_mut(0).is_some());
+        assert!(bus.gpu_mut(2).is_some());
+        bus.input_mut(3).unwrap().queue_key("A", true).unwrap();
+        assert_eq!(bus.input(3).unwrap().pending_events(), 2);
+        // Formatting covers the new variants.
+        assert!(format!("{:?}", bus.device(2).unwrap()).contains("Gpu"));
+        assert!(format!("{:?}", bus.device(3).unwrap()).contains("Input"));
+    }
+
+    #[test]
+    fn gpu_control_command_through_mmio_completes_and_raises_irq() {
+        let mut bus = MmioBus::new();
+        let mem = SharedMem::new(0x10_0000);
+        bus.attach_gpu(2, GpuDevice::new(720, 1280).unwrap())
+            .unwrap();
+        handshake(&mut bus, 2, &mem);
+        configure_queue0(&mut bus, 2, 8, &mem);
+
+        // GET_DISPLAY_INFO: 24-byte request + 408-byte response buffer.
+        let mut request = [0u8; 24];
+        request[..4].copy_from_slice(&GPU_CMD_GET_DISPLAY_INFO.to_le_bytes());
+        mem.write_bytes(SCRATCH, &request).unwrap();
+        write_descriptor(
+            &mem,
+            DESC,
+            &Descriptor {
+                addr: SCRATCH,
+                len: 24,
+                flags: VIRTQ_DESC_F_NEXT,
+                next: 1,
+            },
+        )
+        .unwrap();
+        write_descriptor(
+            &mem,
+            DESC + 16,
+            &Descriptor {
+                addr: DATA,
+                len: 408,
+                flags: VIRTQ_DESC_F_WRITE,
+                next: 0,
+            },
+        )
+        .unwrap();
+        publish(&mem, 1, &[0]);
+
+        assert_eq!(read_reg(&mut bus, 2, 0x060), 0, "no irq before notify");
+        write_reg(&mut bus, 2, 0x050, 0, &mem); // QueueNotify 0
+        assert_eq!(read_reg(&mut bus, 2, 0x060), INTERRUPT_QUEUE);
+        assert!(bus.irq_level(2));
+        assert_eq!(bus.irq_bitmap(), 1 << 2);
+        let mut hdr = [0u8; 8];
+        mem.read_bytes(DATA, &mut hdr).unwrap();
+        assert_eq!(
+            u32::from_le_bytes(hdr[..4].try_into().unwrap()),
+            GPU_RESP_OK_DISPLAY_INFO
+        );
+        // Acknowledge clears status; resetting the device clears it too.
+        write_reg(&mut bus, 2, 0x064, INTERRUPT_QUEUE, &mem);
+        assert!(!bus.irq_level(2));
+        assert!(bus.device_mut(2).is_some());
+        bus.write(base(2) + 0x070, &[0u8; 4], &mem);
+        assert_eq!(read_reg(&mut bus, 2, 0x060), 0);
+        assert!(!bus.irq_level(2));
+    }
+
+    #[test]
+    fn input_events_flow_through_mmio_only_when_pending() {
+        let mut bus = MmioBus::new();
+        let mem = SharedMem::new(0x10_0000);
+        bus.attach_input(3, InputDevice::new(720, 1280).unwrap())
+            .unwrap();
+        handshake(&mut bus, 3, &mem);
+        configure_queue0(&mut bus, 3, 8, &mem);
+
+        // Event queue buffer: 8 readable events.
+        write_descriptor(
+            &mem,
+            DESC,
+            &Descriptor {
+                addr: DATA,
+                len: 64,
+                flags: VIRTQ_DESC_F_WRITE,
+                next: 0,
+            },
+        )
+        .unwrap();
+        publish(&mem, 1, &[0]);
+
+        // No pending input: notify leaves the buffer untouched, no interrupt.
+        write_reg(&mut bus, 3, 0x050, 0, &mem);
+        assert_eq!(read_reg(&mut bus, 3, 0x060), 0);
+        assert!(!bus.irq_level(3));
+        let mut used = [0u8; 2];
+        mem.read_bytes(USED + 2, &mut used).unwrap();
+        assert_eq!(u16::from_le_bytes(used), 0);
+
+        // Queue key press; notify delivers key + SYN and raises the IRQ.
+        bus.input_mut(3).unwrap().queue_key("A", true).unwrap();
+        write_reg(&mut bus, 3, 0x050, 0, &mem);
+        assert_eq!(read_reg(&mut bus, 3, 0x060), INTERRUPT_QUEUE);
+        assert!(bus.irq_level(3));
+        assert_eq!(bus.irq_bitmap(), 1 << 3);
+        mem.read_bytes(USED + 2, &mut used).unwrap();
+        assert_eq!(u16::from_le_bytes(used), 1);
+        let mut events = [0u8; 16];
+        mem.read_bytes(DATA, &mut events).unwrap();
+        let kind = u16::from_le_bytes(events[0..2].try_into().unwrap());
+        let value = u32::from_le_bytes(events[4..8].try_into().unwrap());
+        assert_eq!(kind, aemu_virtio::input::EV_KEY);
+        assert_eq!(value, 1, "key pressed");
+        let syn = u16::from_le_bytes(events[8..10].try_into().unwrap());
+        assert_eq!(syn, aemu_virtio::input::EV_SYN);
     }
 }

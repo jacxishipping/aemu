@@ -2,10 +2,13 @@
 //!
 //! Usage:
 //!   cargo run -p aemu-vmm --example boot_linux -- [--disk PATH] [--console] \
-//!     [--no-acpi] <kernel-bzImage> [initrd|-] [memory_mb] [timeout_ms] [cmdline...]
+//!     [--gpu] [--input] [--no-acpi] <kernel-bzImage> [initrd|-] [memory_mb] \
+//!     [timeout_ms] [cmdline...]
 //!
 //! `--disk PATH` attaches a raw disk image as a virtio-blk device on MMIO
-//! slot 0; `--console` attaches a virtio-console on slot 1. By default ACPI
+//! slot 0; `--console` attaches a virtio-console on slot 1; `--gpu` attaches a
+//! virtio-gpu 2D device on slot 2 (720x1280 scanout) and `--input` attaches a
+//! virtio-input touchscreen on slot 3. By default ACPI
 //! tables (RSDP/XSDT/FADT/MADT/DSDT) are loaded into the FSEG and describe both
 //! slots as `LNRO0005` devices, so no command line hints are needed.
 //! `--no-acpi` disables the tables and falls back to `virtio_mmio.device=`
@@ -20,7 +23,7 @@ use std::time::Duration;
 
 fn usage() -> ! {
     eprintln!(
-        "usage: boot_linux [--disk PATH] [--console] [--no-acpi] <kernel-bzImage> [initrd|-] [memory_mb] [timeout_ms] [cmdline...]"
+        "usage: boot_linux [--disk PATH] [--console] [--gpu] [--input] [--no-acpi] <kernel-bzImage> [initrd|-] [memory_mb] [timeout_ms] [cmdline...]"
     );
     std::process::exit(2);
 }
@@ -29,6 +32,8 @@ fn main() {
     let mut raw: Vec<String> = std::env::args().skip(1).collect();
     let mut disk: Option<PathBuf> = None;
     let mut console = false;
+    let mut gpu = false;
+    let mut input = false;
     let mut acpi = true;
     while let Some(flag) = raw.first() {
         match flag.as_str() {
@@ -41,6 +46,14 @@ fn main() {
             }
             "--console" => {
                 console = true;
+                raw.remove(0);
+            }
+            "--gpu" => {
+                gpu = true;
+                raw.remove(0);
+            }
+            "--input" => {
+                input = true;
                 raw.remove(0);
             }
             "--no-acpi" => {
@@ -80,6 +93,8 @@ fn main() {
         cmdline,
         virtio_blk: disk,
         virtio_console: console,
+        virtio_gpu: gpu,
+        virtio_input: input,
         acpi,
         ..VmConfig::default()
     };
@@ -92,13 +107,19 @@ fn main() {
         }
     };
     eprintln!("info: {:?}", vm.info());
+    let vm_has_gpu = vm.bus().gpu(aemu_vmm::GPU_MMIO_SLOT).is_some();
+    let vm_has_input = vm.bus().input(aemu_vmm::INPUT_MMIO_SLOT).is_some();
 
     match vm.boot(Duration::from_millis(timeout_ms)) {
         Ok(outcome) => {
             print!("{}", outcome.serial);
             eprintln!(
-                "summary: elapsed_ms={} serial_bytes={} exit={:?}",
-                outcome.elapsed_ms, outcome.serial_bytes, outcome.exit_reason
+                "summary: elapsed_ms={} serial_bytes={} exit={:?} virtio_gpu={} virtio_input={}",
+                outcome.elapsed_ms,
+                outcome.serial_bytes,
+                outcome.exit_reason,
+                vm_has_gpu,
+                vm_has_input
             );
             if !outcome.virtio_console.is_empty() {
                 eprintln!("--- virtio-console ---\n{}", outcome.virtio_console);

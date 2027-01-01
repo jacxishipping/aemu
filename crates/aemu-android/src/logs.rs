@@ -323,7 +323,9 @@ mod tests {
         assert_eq!(first.tid, Some(1234));
         assert_eq!(first.level, LogLevel::Debug);
         assert_eq!(first.tag, "ActivityManager");
-        assert_eq!(first.timestamp.as_deref(), Some("2026-12-31T10:00:00.123"));
+        let year = chrono::Utc::now().format("%Y").to_string();
+        let expected = format!("{year}-12-31T10:00:00.123");
+        assert_eq!(first.timestamp.as_deref(), Some(expected.as_str()));
         assert!(entries[7].message.contains("continuation line"));
         assert!(entries[7].message.contains("Displayed com.example.app"));
     }
@@ -364,7 +366,10 @@ mod tests {
 
         let entries = parse_logcat_threadtime(LOGCAT);
         let q = LogQuery {
-            since: Some("2026-12-31T10:00:03.000".to_string()),
+            since: Some(format!(
+                "{}-12-31T10:00:03.000",
+                chrono::Utc::now().format("%Y")
+            )),
             ..Default::default()
         };
         let result = filter_logs(entries, &q);

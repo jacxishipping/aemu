@@ -24,7 +24,10 @@ pub use bus::{
 pub use config::{DEFAULT_CMDLINE, VmConfig};
 pub use loader::BootImage;
 pub use uart::{SerialOutput, Uart16550};
-pub use vm::{BootOutcome, NativeVm, NativeVmInfo, VmControl, VmExitReason};
+pub use vm::{
+    BootOutcome, CONSOLE_MMIO_SLOT, DISPLAY_HEIGHT, DISPLAY_WIDTH, GPU_MMIO_SLOT, INPUT_MMIO_SLOT,
+    NativeVm, NativeVmInfo, VmControl, VmExitReason,
+};
 
 /// Architectural facts reported by the native backend.
 pub const BACKEND_NAME: &str = "native";
