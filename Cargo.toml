@@ -12,6 +12,7 @@ members = [
     "crates/aemu-compat",
     "crates/aemu-runtime",
     "crates/aemu-mcp",
+    "crates/aemu-net",
     "crates/aemu-cli",
 ]
 
@@ -53,3 +54,4 @@ aemu-android = { path = "crates/aemu-android" }
 aemu-compat = { path = "crates/aemu-compat" }
 aemu-runtime = { path = "crates/aemu-runtime" }
 aemu-mcp = { path = "crates/aemu-mcp" }
+aemu-net = { path = "crates/aemu-net" }

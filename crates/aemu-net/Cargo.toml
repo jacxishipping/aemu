@@ -1,0 +1,10 @@
+[package]
+name = "aemu-net"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "User-mode network stack (slirp-style) for the AEMU native microVM, built on smoltcp"
+
+[dependencies]
+smoltcp = { version = "0.12", default-features = false, features = ["std", "medium-ethernet", "proto-ipv4", "socket-tcp"] }
