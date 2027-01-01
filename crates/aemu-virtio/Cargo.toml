@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "Virtio split-queue, MMIO transport, block and console device primitives for AEMU"
+description = "Virtio split-queue, MMIO transport, and block/console/net device primitives for AEMU"
 
 [dependencies]
 aemu-core.workspace = true

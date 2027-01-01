@@ -27,6 +27,7 @@ pub const STATUS_MASK: u32 = STATUS_ACKNOWLEDGE
 pub const VIRTIO_F_VERSION_1: u64 = 1 << 32;
 
 /// Virtio device type ids.
+pub const DEVICE_TYPE_NET: u32 = 1;
 pub const DEVICE_TYPE_BLOCK: u32 = 2;
 pub const DEVICE_TYPE_CONSOLE: u32 = 3;
 pub const DEVICE_TYPE_GPU: u32 = 16;
