@@ -433,6 +433,9 @@ impl NativeVm {
         if !timeout.is_zero() {
             spawn_watchdog(ctl.clone(), timeout);
         }
+        if self.bus.net(NET_MMIO_SLOT).is_some() {
+            spawn_net_pump(ctl.clone());
+        }
 
         let result = self.run_vcpu(vcpu);
         ctl.mark_finished();
@@ -457,6 +460,20 @@ impl NativeVm {
         }
     }
 
+    /// Poll the user-mode network stack for host-originated frames and
+    /// deliver them into the guest receive queue. Called whenever the vCPU
+    /// thread is woken by the net pump thread (or any other signal).
+    fn pump_net(&mut self, applied_mmio_irq: &mut u32) -> Result<()> {
+        if self.bus.net(NET_MMIO_SLOT).is_none() {
+            return Ok(());
+        }
+        let mem = MemoryGuestMem::new(&self.memory);
+        if self.bus.poll_net_rx(NET_MMIO_SLOT, &mem)? > 0 {
+            sync_mmio_irqs(&self.vm_fd, &self.bus, applied_mmio_irq)?;
+        }
+        Ok(())
+    }
+
     fn run_vcpu(&mut self, mut vcpu: VcpuFd) -> Result<VmExitReason> {
         let mut uart = Uart16550::new();
         let mut applied_irq = false;
@@ -477,7 +494,10 @@ impl NativeVm {
 
             let exit = match vcpu.run() {
                 Ok(exit) => exit,
-                Err(err) if err.errno() == libc::EINTR => continue,
+                Err(err) if err.errno() == libc::EINTR => {
+                    self.pump_net(&mut applied_mmio_irq)?;
+                    continue;
+                }
                 Err(err) => {
                     return Err(AemuError::Backend(format!(
                         "KVM_RUN failed (errno {}): {err}",
@@ -715,6 +735,19 @@ fn spawn_watchdog(ctl: VmControl, timeout: Duration) {
                 return;
             }
             thread::sleep((deadline - now).min(Duration::from_millis(5)));
+        }
+    });
+}
+
+fn spawn_net_pump(ctl: VmControl) {
+    // Detached: wakes the vCPU thread every couple of milliseconds so the run
+    // loop can advance the user-mode network stack, deliver host-originated
+    // frames (ARP replies, DHCP offers, TCP responses) to the guest and raise
+    // the virtio-net interrupt. It exits once the vCPU loop has finished.
+    thread::spawn(move || {
+        while !ctl.finished.load(Ordering::Acquire) {
+            ctl.signal_vcpu_thread();
+            thread::sleep(Duration::from_millis(2));
         }
     });
 }

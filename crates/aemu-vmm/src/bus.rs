@@ -211,6 +211,25 @@ impl MmioDevice {
         }
     }
 
+    /// Transport queue geometry for a virtio-net slot (`index` 0 = RX).
+    pub fn net_queue(&self, index: usize) -> Option<VirtQueue> {
+        match self {
+            Self::Net(t) => t.queue(index).cloned(),
+            _ => None,
+        }
+    }
+
+    /// Raise interrupt bits on the virtio-mmio transport of this slot.
+    pub fn raise_interrupt(&mut self, bits: u32) {
+        match self {
+            Self::Block(t) => t.raise_interrupt(bits),
+            Self::Console(t) => t.raise_interrupt(bits),
+            Self::Gpu(t) => t.raise_interrupt(bits),
+            Self::Input(t) => t.raise_interrupt(bits),
+            Self::Net(t) => t.raise_interrupt(bits),
+        }
+    }
+
     /// Pending host-to-guest interrupt bits (`InterruptStatus`).
     pub fn interrupt_status(&self) -> u32 {
         match self {
@@ -606,6 +625,35 @@ impl MmioBus {
     /// Mutable access to the virtio-net device on `slot`.
     pub fn net_mut(&mut self, slot: usize) -> Option<&mut NetDevice<UserNetBackend>> {
         self.device_mut(slot).and_then(MmioDevice::net_mut)
+    }
+
+    /// Poll a virtio-net slot for host frames and deliver them into the guest
+    /// receive queue. Returns the number of RX descriptors completed. Slots
+    /// without a net device return `Ok(0)`.
+    pub fn poll_net_rx(&mut self, slot: usize, mem: &impl GuestMem) -> Result<usize> {
+        let Some(geometry) = self.device(slot).and_then(|d| d.net_queue(0)) else {
+            return Ok(0);
+        };
+        let Some(device) = self.device_mut(slot).and_then(MmioDevice::net_mut) else {
+            return Ok(0);
+        };
+        device.poll_backend();
+        if !geometry.ready || geometry.size == 0 || !device.queue_ready(0) {
+            return Ok(0);
+        }
+        if device.pending_rx_frames() == 0 {
+            return Ok(0);
+        }
+        if let Some(queue) = device.queue_mut(0) {
+            adopt_geometry(queue, &geometry);
+        }
+        let completed = device.process_queue(0, mem)?;
+        if completed > 0 {
+            if let Some(device) = self.device_mut(slot) {
+                device.raise_interrupt(aemu_virtio::mmio::INTERRUPT_QUEUE);
+            }
+        }
+        Ok(completed)
     }
 
     /// True when the slot holds a device.
