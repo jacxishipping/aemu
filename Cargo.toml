@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "crates/aemu-bootimg",
     "crates/aemu-core",
     "crates/aemu-fw",
     "crates/aemu-graphics",
@@ -43,6 +44,7 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "json"] }
 uuid = { version = "1.16", features = ["v4", "serde"] }
 
+aemu-bootimg = { path = "crates/aemu-bootimg" }
 aemu-core = { path = "crates/aemu-core" }
 aemu-fw = { path = "crates/aemu-fw" }
 aemu-graphics = { path = "crates/aemu-graphics" }

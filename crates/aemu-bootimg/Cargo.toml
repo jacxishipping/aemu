@@ -1,0 +1,11 @@
+[package]
+name = "aemu-bootimg"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Android boot image (v2/v3/v4) and vendor_boot parsing, cpio ramdisk merging, and bootconfig rendering for AEMU"
+
+[dependencies]
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+thiserror.workspace = true
