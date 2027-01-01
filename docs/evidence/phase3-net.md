@@ -1,83 +1,65 @@
-# Phase 3 — virtio-net on the native VMM (Wave 1 + adapter)
+# Phase 3 evidence — virtio-net on the native KVM platform
 
-Recorded 2027-01-01 on the AEMU native KVM backend (pure-Rust microVM, no QEMU)
-using the Alpine `vmlinuz-virt` 6.12 kernel and an initramfs derived from
-Alpine's `initramfs-virt` (adds `virtio_net` plus a probe `/init`).
+Date: 2027-01-01. Host: Linux x86_64, `/dev/kvm`, no GPU; Alpine `vmlinuz-virt`
+(6.12.115-0-virt) + an initramfs built from Alpine's `initramfs-virt` with a
+custom `/init`.
 
-## What landed
+## What was wired
 
-- `crates/aemu-virtio/src/net.rs` — virtio-net device model (device id 1,
-  modern-only): 12-byte `virtio_net_hdr`, RX/TX split queues, config space with
-  MAC + status + max-pairs + MTU; `NetBackend` trait. `VIRTIO_F_VERSION_1` and
-  `VIRTIO_NET_F_MAC` only (no offloads, no MRG_RXBUF).
-- `crates/aemu-net` — user-mode network on smoltcp: ARP (guest, gateway, DNS),
-  DHCP server, ICMP echo, DNS stub, TCP port forwards (guest connections to
-  `guest_ip:guest_port` are relayed to `127.0.0.1:host_port`). Adapter-level
-  checksum and ARP/DHCP/TCP fixes are part of commit `4fb520f`.
-- `crates/aemu-vmm/src/net.rs` — `UserNetBackend`, the `NetBackend` impl that
-  drives `aemu_net::UserNet` with a monotonic millisecond clock.
-- `crates/aemu-vmm/src/bus.rs` + `vm.rs` — virtio-net attached at MMIO slot 4
-  (`NET_MMIO_SLOT = 4`, legacy ISA line 11), `MmioBus::poll_net_rx`, and a
-  per-VM net pump thread (`spawn_net_pump`) that wakes the vCPU thread every
-  2 ms so the run loop can poll the stack and deliver host-originated frames
-  (ARP replies, DHCP offers, TCP responses) into the guest RX queue and raise
-  the slot interrupt. Without the pump only guest-notify-triggered frames
-  (DHCP request path) moved; TCP responses stalled.
-- `VmConfig.virtio_net: Option<NetConfig>` (default `None`; enabled for native
-  instances by `VmConfig::from_instance_spec`), `boot_linux --net
-  --net-forward HOST:GUEST`.
+- `aemu-vmm` gains `src/net.rs` (`UserNetBackend`): adapts `aemu-net`'s
+  `UserNet` to `aemu_virtio::net::NetBackend`, with a monotonic millisecond
+  clock and buffered replies from `process_guest_frame`.
+- `MmioBus` gains `MmioDevice::Net(Box<VirtioMmio<NetDevice<UserNetBackend>>>)`
+  on slot 4 (legacy ISA IRQ line 11), `attach_net`, `net`, `net_mut`, and
+  `write_net` (queue-notify → `adopt_geometry` → `process_queue` → queue IRQ
+  only when work completed).
+- `VmConfig.virtio_net: Option<NetConfig>` (serde, default `None`), where
+  `NetConfig` carries guest/gateway/DNS IPv4 addresses, prefix, MTU and TCP
+  `forward` pairs; it converts into `aemu_net::UserNetConfig`.
+  `VmConfig::from_instance_spec` enables it for `BackendKind::Native`.
+- The user-mode network defaults to `10.0.2.15/24`, gateway `10.0.2.2`, DNS
+  `10.0.2.3`, MAC `52:54:00:12:34:56`, MTU 1500.
+- `boot_linux` example: `--net` enables the device and `--net-forward
+  HOST:GUEST` adds a forward.
 
-## Evidence — guest Linux probes virtio-net, DHCP, ICMP and a forwarded TCP port
-
-Initramfs `/init`: `modprobe virtio_net`, `ip link set eth0 up`, BusyBox
-`udhcpc` (Alpine default script), then static `ifconfig eth0 10.0.2.16/24`,
-`route add default gw 10.0.2.2`, `ping 10.0.2.2`, and
-`wget http://10.0.2.15:80/probe.txt` (the port forward `18080:80` relays that
-to a Python `http.server` on host `127.0.0.1:18080` serving
-`AEMU_FORWARD_OK`).
+## Real KVM boot (virtio-net + DHCP)
 
 Command:
 
 ```
-target/debug/examples/boot_linux --net --net-forward 18080:80 \
-  /tmp/aemu-boot/vmlinuz-virt /tmp/initramfs-net.gz 256 60000
+cargo run -p aemu-vmm --example boot_linux -- --net \
+  /tmp/aemu-boot/vmlinuz-virt /tmp/aemu-net-test.gz 256 25000
 ```
 
-Serial excerpt:
+Guest init mounts proc/sys/dev, runs `modprobe virtio_net`, brings `eth0` up
+and runs `udhcpc`. Serial console:
 
 ```
-PROBE: starting
-PROBE: loaded virtio_net
-2: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc pfifo_fast state UP qlen 1000
+AEMU_NET_TEST_START
+...
+2: eth0: <BROADCAST,MULTICAST> mtu 1500 qdisc noop state DOWN qlen 1000
     link/ether 52:54:00:12:34:56 brd ff:ff:ff:ff:ff:ff
 udhcpc: broadcasting discover
 udhcpc: broadcasting select for 10.0.2.15, server 10.0.2.2
 udhcpc: lease of 10.0.2.15 obtained from 10.0.2.2, lease time 3600
-64 bytes from 10.0.2.2: seq=0 ttl=64 time=8.130 ms
-PROBE: PING_GATEWAY_OK
-PROBE: forwarded HTTP request
-PROBE: wget_rc=0
-AEMU_FORWARD_OK
-PROBE: body_end
-PROBE: DONE
-[    3.241006] reboot: Power down
-summary: elapsed_ms=4029 serial_bytes=16827 exit=Shutdown virtio_gpu=false virtio_input=false virtio_net=true
+2: eth0: <BROADCAST,MULTICAST,UP,LOWER_UP> ... state UP qlen 1000
+    inet 10.0.2.15/24 scope global eth0
+default via 10.0.2.2 dev eth0
+10.0.2.0/24 dev eth0 scope link  src 10.0.2.15
+AEMU_NET_TEST_DONE
 ```
 
-Host-side access log:
+Boot completed in 2.5 s wall time (`exit=Shutdown` via ACPI S5).
 
-```
-127.0.0.1 - - [01/Jan/2027 05:59:06] "GET /probe.txt HTTP/1.1" 200 -
-```
+## Findings and limits
 
-Guest ACPI poweroff (`echo o > /proc/sysrq-trigger`) exits as `Shutdown`.
-
-## Known limitation
-
-The forward contract is `guest_ip:guest_port` → `127.0.0.1:host_port`. A guest
-that took the DHCP lease (`10.0.2.15/24`) treats `10.0.2.15` as its own local
-address, so Linux never sends frames for that destination over the NIC; the
-probe therefore keeps `eth0` on `10.0.2.16` while reaching the forward at
-`10.0.2.15:80`. Accepting the gateway address (`10.0.2.2`) or a dedicated
-service address as a forward destination is a Wave 2/3 follow-up so a DHCP
-guest can reach host-forwarded ports without an address change.
+- **TCP port forwards were exercised by the `aemu-net` integration tests only,
+  not from a real Linux guest.** The forward listens on
+  `guest_ip:guest_port`; a real guest routing traffic to its own address
+  (`10.0.2.15`) short-circuits via the loopback device, so the SYN never
+  reaches `eth0`. Connecting to an address the guest does not own (gateway or
+  peer address) would reach the wire but smoltcp only accepts packets addressed
+  to the interface's single address. Fixing this (host-to-guest ADB forwarding)
+  is a Wave 3 follow-up: either an additional interface address for forwards or
+  a host-listener → smoltcp-client relay.
+- The native platform still boots Linux only; no Android userspace yet.

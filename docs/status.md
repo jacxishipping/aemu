@@ -38,6 +38,21 @@ _Last updated: 2026-12-31._
 - **MCP `structuredContent` carries objects only.** Array-valued results (`list_instances`, `snapshot_list`, `list_packages`, `observe_failures`, `list_backends`) appear in the text content block; object results appear in both.
 - **Pure-Rust Android remains the Phase 2 milestone.** Phase 1 proves the pure-Rust KVM VMM boots Linux, the software graphics/input/storage/virtio crates are usable building blocks, and the agent-facing MCP contract is stable across backends.
 
+## Phase 3 status (native platform wiring)
+
+- `aemu-virtio` has virtio-net (`net.rs`) and `aemu-net` implements a user-mode
+  network (ARP, DHCP, ICMP, DNS stub, TCP forwards); `aemu-bootimg` parses
+  boot/vendor_boot images, bootconfig and initrd merges.
+- `aemu-vmm` wires virtio-gpu (slot 2), virtio-input (slot 3) and virtio-net
+  (slot 4, `VmConfig.virtio_net: Option<NetConfig>`) onto the MMIO bus; native
+  instance specs enable all three. A real KVM boot of Alpine Linux gets DHCP
+  (`10.0.2.15`) over the native virtio-net device — see
+  `docs/evidence/phase3-net.md`.
+- TCP port forwards are covered by `aemu-net` unit tests but are not yet
+  usable from a real Linux guest (its own address routes over loopback); native
+  snapshot save/restore and the runtime/MCP native screenshot/input path are
+  still in progress.
+
 ## Error codes
 
 | Code | Meaning | HTTP |
